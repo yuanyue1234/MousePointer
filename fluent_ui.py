@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QSpinBox,
     QSizePolicy,
     QSystemTrayIcon,
     QTimeEdit,
@@ -76,6 +75,9 @@ from cursor_core.cursors import (
     cursor_kind_summary as core_cursor_kind_summary,
     cursor_kind_summary_text as core_cursor_kind_summary_text,
 )
+from ui_pages.common import polish_spin_box
+from ui_pages.time_pages import SchedulePage, TimerPage
+from ui_pages.week_page import WeekPage
 
 
 def open_path_no_console(target) -> bool:
@@ -612,43 +614,7 @@ QListView::item:selected, QListWidget::item:selected {
 }
 """
 
-
-SPIN_BOX_QSS = """
-QSpinBox {
-    background: #ffffff;
-    color: #0f172a;
-    border: 1px solid #dbe4f0;
-    border-radius: 6px;
-    padding: 2px 6px;
-    selection-background-color: #eef6ff;
-    selection-color: #0f172a;
-}
-QSpinBox:focus {
-    border-color: #5b9bff;
-}
-QSpinBox::up-button, QSpinBox::down-button {
-    width: 18px;
-    border: none;
-    background: transparent;
-}
-QSpinBox QLineEdit {
-    background: transparent;
-    color: #0f172a;
-}
-"""
-
-
 _COMBO_MENU_PATCHED = False
-
-
-def polish_spin_box(box: QSpinBox) -> None:
-    box.setStyleSheet(SPIN_BOX_QSS)
-    try:
-        box.lineEdit().setStyleSheet(
-            "QLineEdit { background: transparent; color: #0f172a; selection-background-color: #eef6ff; selection-color: #0f172a; }"
-        )
-    except Exception:
-        pass
 
 
 def polish_combo_menu(menu):
@@ -3083,197 +3049,6 @@ class ResourcePage(QWidget):
             self.importDroppedResources([Path(folder)])
 
 
-class SchedulePage(QWidget):
-    def __init__(self, backend, parent=None):
-        super().__init__(parent)
-        self.backend = backend
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        self.scroll = ScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        self.contentWidget = QWidget()
-        self.contentWidget.setStyleSheet("background: transparent;")
-        layout = QVBoxLayout(self.contentWidget)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(14)
-        layout.addWidget(SubtitleLabel("时间切换"))
-        layout.addWidget(CaptionLabel("点击时间框可选择时间，也可以手写具体时间。留空则不切换。"))
-        self.lightTime = self.createTimeBox()
-        self.lightScheme = ComboBox()
-        self.darkTime = self.createTimeBox()
-        self.darkScheme = ComboBox()
-        for widget in [self.lightScheme, self.darkScheme]:
-            widget.addItem("")
-            widget.addItem("随机方案", self.backend.RANDOM_SCHEME_VALUE)
-            widget.addItems(self.schemeNames())
-        for title, time_edit, scheme in [("亮色模式", self.lightTime, self.lightScheme), ("暗色模式", self.darkTime, self.darkScheme)]:
-            card = CardWidget()
-            row = QHBoxLayout(card)
-            row.setContentsMargins(16, 14, 16, 14)
-            row.addWidget(StrongBodyLabel(title))
-            row.addWidget(time_edit)
-            row.addWidget(scheme)
-            layout.addWidget(card)
-        save = PrimaryPushButton("应用时间切换")
-        save.clicked.connect(self.save)
-        layout.addWidget(save, alignment=Qt.AlignLeft)
-        layout.addStretch(1)
-        self.scroll.setWidget(self.contentWidget)
-        outer.addWidget(self.scroll)
-        self.load()
-
-    def schemeNames(self) -> list[str]:
-        root = self.backend.SCHEME_LIBRARY
-        return sorted([p.name for p in root.iterdir() if p.is_dir()], key=lambda name: self.backend.scheme_order_value(root / name)) if root.exists() else []
-
-    def createTimeBox(self) -> EditableComboBox:
-        box = EditableComboBox()
-        box.setMinimumWidth(180)
-        options = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 30)]
-        box.addItems(options)
-        box.setText("")
-        return box
-
-    def currentSchemeValue(self, combo: ComboBox) -> str:
-        data = combo.currentData()
-        if data:
-            return str(data)
-        text = combo.currentText().strip()
-        return text if text and combo.findText(text) >= 0 else ""
-
-    def setSchemeValue(self, combo: ComboBox, value: str):
-        target = "随机方案" if value == self.backend.RANDOM_SCHEME_VALUE else value
-        index = combo.findText(target)
-        combo.setCurrentIndex(index if index >= 0 else 0)
-
-    def load(self):
-        try:
-            items, _week = self.backend.load_schedule_state()
-            by_mode = {item.get("mode"): item for item in items}
-            for mode, time_edit, scheme in [("light", self.lightTime, self.lightScheme), ("dark", self.darkTime, self.darkScheme)]:
-                item = by_mode.get(mode, {})
-                time_edit.setText(item.get("time", ""))
-                self.setSchemeValue(scheme, item.get("scheme", ""))
-        except Exception:
-            pass
-
-    def save(self):
-        try:
-            items = []
-            for mode, time_edit, scheme in [("light", self.lightTime, self.lightScheme), ("dark", self.darkTime, self.darkScheme)]:
-                value = self.currentSchemeValue(scheme)
-                at = time_edit.currentText().strip()
-                if value:
-                    self.backend.validate_time(at)
-                    items.append({"mode": mode, "time": at, "scheme": value})
-            self.backend.SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            self.backend.SCHEDULE_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.backend.set_auto_start(True)
-            InfoBar.success(title="已应用", content="时间切换已保存并开启后台自启动", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
-        except Exception as exc:
-            self.backend.log_error("Fluent 时间切换保存失败", exc)
-            InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-
-
-class TimerPage(QWidget):
-    def __init__(self, backend, parent=None):
-        super().__init__(parent)
-        self.backend = backend
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        self.scroll = ScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        self.contentWidget = QWidget()
-        self.contentWidget.setStyleSheet("background: transparent;")
-        layout = QVBoxLayout(self.contentWidget)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(14)
-        layout.addWidget(SubtitleLabel("计时切换"))
-        layout.addWidget(CaptionLabel("按固定间隔自动切换方案。选择“随机方案”时每次从方案库随机挑选。"))
-        card = CardWidget()
-        row = QHBoxLayout(card)
-        row.setContentsMargins(16, 14, 16, 14)
-        self.enabled = SwitchButton("启用计时切换")
-        self.interval = SpinBox()
-        self.interval.setRange(1, 86400)
-        self.interval.setValue(5)
-        polish_spin_box(self.interval)
-        self.unit = ComboBox()
-        self.unit.addItems(["秒", "分钟"])
-        self.scheme = ComboBox()
-        self.scheme.addItem("")
-        self.scheme.addItem("随机", self.backend.RANDOM_SCHEME_VALUE)
-        self.scheme.addItem("顺序", "顺序")
-        row.addWidget(self.enabled)
-        row.addWidget(BodyLabel("每"))
-        row.addWidget(self.interval)
-        row.addWidget(self.unit)
-        row.addWidget(self.scheme)
-        layout.addWidget(card)
-        save = PrimaryPushButton("应用计时切换")
-        save.clicked.connect(self.save)
-        layout.addWidget(save, alignment=Qt.AlignLeft)
-        layout.addStretch(1)
-        self.scroll.setWidget(self.contentWidget)
-        outer.addWidget(self.scroll)
-        self.load()
-
-    def schemeNames(self) -> list[str]:
-        root = self.backend.SCHEME_LIBRARY
-        return sorted([p.name for p in root.iterdir() if p.is_dir()], key=lambda name: self.backend.scheme_order_value(root / name)) if root.exists() else []
-
-    def currentSchemeValue(self) -> str:
-        data = self.scheme.currentData()
-        if data:
-            return str(data)
-        text = self.scheme.currentText().strip()
-        return text if text and self.scheme.findText(text) >= 0 else ""
-
-    def load(self):
-        try:
-            items, _week = self.backend.load_schedule_state()
-            timer = next((item for item in items if item.get("mode") == "timer"), {})
-            self.enabled.setChecked(bool(timer.get("scheme")))
-            seconds = int(timer.get("interval_seconds") or 300)
-            if seconds % 60 == 0 and seconds >= 60:
-                self.unit.setCurrentText("分钟")
-                self.interval.setValue(max(1, seconds // 60))
-            else:
-                self.unit.setCurrentText("秒")
-                self.interval.setValue(seconds)
-            value = timer.get("scheme", "")
-            if value == self.backend.RANDOM_SCHEME_VALUE:
-                self.scheme.setCurrentText("随机")
-            elif value == "顺序":
-                self.scheme.setCurrentText("顺序")
-            else:
-                self.scheme.setCurrentText(value)
-        except Exception:
-            pass
-
-    def save(self):
-        try:
-            items, week = self.backend.load_schedule_state()
-            items = [item for item in items if item.get("mode") != "timer"]
-            value = self.currentSchemeValue()
-            if self.enabled.isChecked() and value:
-                interval = int(self.interval.value()) * (60 if self.unit.currentText() == "分钟" else 1)
-                items.append({"mode": "timer", "interval_seconds": interval, "scheme": value})
-            self.backend.SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            self.backend.SCHEDULE_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.backend.set_auto_start(True)
-            InfoBar.success(title="已应用", content="计时切换已保存并开启后台自启动", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
-        except Exception as exc:
-            self.backend.log_error("Fluent 计时切换保存失败", exc)
-            InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-
-
 class SwitchPage(QWidget):
     weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
@@ -3687,82 +3462,6 @@ class SwitchPage(QWidget):
             InfoBar.success(title="已保存", content=content, orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
         except Exception as exc:
             self.backend.log_error("Fluent 切换设置保存失败", exc)
-            InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-
-
-class WeekPage(QWidget):
-    weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
-
-    def __init__(self, backend, scheme_page: SchemePage, parent=None):
-        super().__init__(parent)
-        self.backend = backend
-        self.scheme_page = scheme_page
-        self.combos: dict[str, ComboBox] = {}
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(14)
-        layout.addWidget(SubtitleLabel("星期切换"))
-        layout.addWidget(CaptionLabel("根据星期自动应用对应方案。留空则当天不切换。"))
-        values = ["", "随机方案"] + self.scheme_page.schemeNames()
-        for index, day in enumerate(self.weekdays):
-            card = CardWidget()
-            row = QHBoxLayout(card)
-            row.setContentsMargins(16, 12, 16, 12)
-            row.addWidget(StrongBodyLabel(day))
-            row.addStretch(1)
-            combo = ComboBox()
-            combo.setMinimumWidth(260)
-            for value in values:
-                combo.addItem(value, self.backend.RANDOM_SCHEME_VALUE if value == "随机方案" else None)
-            row.addWidget(combo)
-            layout.addWidget(card)
-            self.combos[str(index)] = combo
-        save = PrimaryPushButton("应用星期切换")
-        save.clicked.connect(self.save)
-        layout.addWidget(save, alignment=Qt.AlignLeft)
-        layout.addStretch(1)
-        self.load()
-
-    def load(self):
-        try:
-            _items, week_items = self.backend.load_schedule_state()
-            for day, combo in self.combos.items():
-                value = week_items.get(day, "")
-                combo.setCurrentText("随机方案" if value == self.backend.RANDOM_SCHEME_VALUE else value)
-        except Exception:
-            pass
-
-    def refreshSchemes(self):
-        values = ["", "随机方案"] + self.scheme_page.schemeNames()
-        for combo in self.combos.values():
-            current = combo.currentText()
-            combo.clear()
-            for value in values:
-                combo.addItem(value, self.backend.RANDOM_SCHEME_VALUE if value == "随机方案" else None)
-            if current in values:
-                combo.setCurrentText(current)
-
-    def save(self):
-        try:
-            week_items = {}
-            for day, combo in self.combos.items():
-                value = str(combo.currentData()) if combo.currentData() else combo.currentText().strip()
-                if value:
-                    week_items[day] = value
-            self.backend.WEEK_SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            self.backend.WEEK_SCHEDULE_FILE.write_text(json.dumps(week_items, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.backend.set_auto_start(True)
-            today = str(__import__("datetime").datetime.now().weekday())
-            scheme = week_items.get(today)
-            if scheme == self.backend.RANDOM_SCHEME_VALUE:
-                scheme = self.backend.pick_scheduled_scheme(scheme, "随机", 0)
-            if scheme:
-                self.backend.apply_library_scheme(scheme)
-                self.scheme_page.schemeBox.setCurrentText(scheme)
-                self.scheme_page.loadScheme(scheme)
-            InfoBar.success(title="已应用", content="星期切换已保存并开启后台自启动", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
-        except Exception as exc:
-            self.backend.log_error("Fluent 星期切换保存失败", exc)
             InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
 
 
