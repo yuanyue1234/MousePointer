@@ -21,7 +21,6 @@ import urllib.error
 import urllib.request
 import webbrowser
 import winreg
-import zipfile
 import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -177,43 +176,6 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def path_is_safe_relative(name: str) -> bool:
-    normalized = str(name).replace("\\", "/").strip()
-    if not normalized:
-        return False
-    candidate = Path(normalized)
-    if candidate.is_absolute() or candidate.drive:
-        return False
-    return ".." not in candidate.parts
-
-
-def safe_extract_zip(zip_path: Path, target: Path, *, cancel_event=None, progress=None, enforce_import_limits: bool = True) -> None:
-    with zipfile.ZipFile(zip_path) as archive:
-        infos = [info for info in archive.infolist() if not info.is_dir()]
-        members = [(info.filename, int(info.file_size), bool(info.flag_bits & 0x1)) for info in infos]
-        if enforce_import_limits:
-            validate_archive_members(members)
-        else:
-            for name, _size, encrypted in members:
-                if encrypted:
-                    raise RuntimeError("运行时 bundle 不应加密。")
-                if not path_is_safe_relative(str(name)):
-                    raise RuntimeError(f"运行时 bundle 包含不安全路径：{name}")
-        total = max(1, len(infos))
-        target.mkdir(parents=True, exist_ok=True)
-        for index, info in enumerate(infos, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                raise RuntimeError("导入已取消。")
-            if progress:
-                progress(f"正在解压：{Path(info.filename).name}", index - 1, total)
-            destination = target / Path(info.filename)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(info) as source, destination.open("wb") as output:
-                shutil.copyfileobj(source, output, 1024 * 1024)
-        if progress:
-            progress("解压完成", total, total)
-
-
 def safe_extract_runtime_bundle(bundle_name: str, target: Path, marker: Path) -> Path:
     bundle = resource_path(f"{RUNTIME_BUNDLE_DIRNAME}/{bundle_name}")
     if not bundle.exists():
@@ -244,40 +206,6 @@ def ensure_python_runtime() -> Path:
 
 def ensure_7zip_runtime() -> Path:
     return safe_extract_runtime_bundle(SEVENZIP_RUNTIME_BUNDLE, APP_RUNTIME / "7zip", SEVENZIP_RUNTIME_MARKER)
-
-
-def write_json_atomic(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def replace_directory(staging: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    backup = target.with_name(f".{target.name}.{os.getpid()}.bak")
-    if backup.exists():
-        shutil.rmtree(backup)
-    if target.exists():
-        target.rename(backup)
-    try:
-        staging.rename(target)
-    except Exception:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
-        if backup.exists():
-            backup.rename(target)
-        raise
-    shutil.rmtree(backup, ignore_errors=True)
-
-
-def read_json_dict(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception as exc:
-        log_error(f"读取 JSON 失败：{path}", exc)
-        return {}
 
 
 def default_cursor_path(role_or_reg) -> Path | None:
@@ -361,20 +289,23 @@ def bundled_archives() -> list[Path]:
     return list(dict.fromkeys(archives))
 
 
+def _sync_storage_core() -> None:
+    core_storage.configure_paths(
+        app_data=APP_DATA,
+        settings_file=SETTINGS_FILE,
+        default_storage_root=DEFAULT_STORAGE_ROOT,
+        default_output_root=DEFAULT_OUTPUT_ROOT,
+    )
+
+
 def load_settings() -> dict[str, str]:
-    try:
-        if SETTINGS_FILE.exists():
-            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception as exc:
-        log_error("读取设置失败", exc)
-    return {}
+    _sync_storage_core()
+    return core_storage.load_settings(log_error=log_error)
 
 
 def save_settings(data: dict[str, str]) -> None:
-    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _sync_storage_core()
+    core_storage.save_settings(data)
 
 
 def update_setting(key: str, value: str) -> None:
@@ -816,26 +747,6 @@ def centered_rgba(image: Image.Image, size: int) -> Image.Image:
     return canvas
 
 
-def _cursor_name_parts(path: Path) -> tuple[set[str], str]:
-    stem = path.stem.lower()
-    tokens = {token for token in re.split(r"[^a-z0-9\u4e00-\u9fff]+", stem) if token}
-    compact = "".join(tokens)
-    return tokens, compact
-
-
-def _cursor_name_matches(path: Path, keywords: list[str]) -> bool:
-    tokens, compact = _cursor_name_parts(path)
-    for keyword in keywords:
-        normalized = "".join(re.split(r"[^a-z0-9\u4e00-\u9fff]+", keyword.lower()))
-        if not normalized:
-            continue
-        if normalized in tokens or normalized == compact:
-            return True
-        if len(normalized) >= 4 and normalized in compact:
-            return True
-    return False
-
-
 def preview_placeholder_image(path: Path, box: tuple[int, int], animated: bool = False) -> Image.Image:
     width, height = box
     image = Image.new("RGBA", box, (248, 250, 252, 255))
@@ -1185,98 +1096,6 @@ def find_bundled_7zip() -> Path | None:
     return None
 
 
-def run_archive_tool(command: list[str]) -> subprocess.CompletedProcess:
-    creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-    return subprocess.run(command, text=True, capture_output=True, check=False, creationflags=creationflags)
-
-
-def extract_rar_with_7zip(source: Path, target: Path, executable: Path) -> None:
-    result = run_archive_tool([str(executable), "x", "-y", f"-o{target}", str(source)])
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip() or f"7-Zip exit code {result.returncode}"
-        raise RuntimeError(detail)
-
-
-def extract_rar_with_winrar(source: Path, target: Path, executable: Path) -> None:
-    result = run_archive_tool([str(executable), "x", "-ibck", "-inul", "-y", str(source), f"{target}\\"])
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip() or f"WinRAR exit code {result.returncode}"
-        raise RuntimeError(detail)
-
-
-def classify_rar_error(messages: list[str]) -> str:
-    joined = " | ".join(message for message in messages if message).lower()
-    if any(flag in joined for flag in ("password", "encrypted", "crypt", "加密", "密码")):
-        return "暂不支持导入加密的 RAR 压缩包。"
-    if any(flag in joined for flag in ("not found", "cannot execute", "no such file", "unrar", "7-zip", "winrar")):
-        return "无法导入 RAR：缺少可用的解压运行时，请安装 WinRAR/7-Zip 或在打包时附带 runtime/7zip。"
-    if joined:
-        return f"无法导入 RAR：{messages[0]}"
-    return "无法导入 RAR：没有可用的解压方式。"
-
-
-def validate_archive_members(members: list[tuple[str, int, bool]]) -> None:
-    files = [(name, size, encrypted) for name, size, encrypted in members if name and not str(name).endswith(("/", "\\"))]
-    if len(files) > MAX_IMPORT_FILES:
-        raise RuntimeError(f"压缩包文件过多（{len(files)} 个），为避免无响应已停止导入。")
-    total = 0
-    for name, size, encrypted in files:
-        if encrypted:
-            raise RuntimeError("暂不支持导入加密压缩包。")
-        if not path_is_safe_relative(str(name)):
-            raise RuntimeError(f"压缩包包含不安全路径：{name}")
-        size = max(0, int(size or 0))
-        if size > MAX_IMPORT_MEMBER_BYTES:
-            raise RuntimeError(f"压缩包内单个文件过大：{name}")
-        total += size
-    if total > MAX_IMPORT_UNPACKED_BYTES:
-        raise RuntimeError(f"压缩包解压后体积过大（约 {total // (1024 * 1024)}MB），为避免无响应已停止导入。")
-
-
-def scan_7z_archive(source: Path) -> list[tuple[str, int, bool]]:
-    import py7zr
-
-    with py7zr.SevenZipFile(source, mode="r") as archive:
-        rows = []
-        for item in archive.list():
-            rows.append((
-                str(getattr(item, "filename", "")),
-                int(getattr(item, "uncompressed", 0) or 0),
-                bool(getattr(item, "encrypted", False)),
-            ))
-        return rows
-
-
-def scan_archive_with_7zip(source: Path, executable: Path) -> list[tuple[str, int, bool]]:
-    result = run_archive_tool([str(executable), "l", "-slt", str(source)])
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip() or f"7-Zip exit code {result.returncode}"
-        raise RuntimeError(detail)
-    rows: list[tuple[str, int, bool]] = []
-    current: dict[str, str] = {}
-    for line in (result.stdout or "").splitlines():
-        if not line.strip():
-            if current.get("Path"):
-                rows.append((
-                    current.get("Path", ""),
-                    int(current.get("Size", "0") or 0),
-                    current.get("Encrypted", "-").strip() == "+",
-                ))
-            current = {}
-            continue
-        if " = " in line:
-            key, value = line.split(" = ", 1)
-            current[key] = value
-    if current.get("Path"):
-        rows.append((
-            current.get("Path", ""),
-            int(current.get("Size", "0") or 0),
-            current.get("Encrypted", "-").strip() == "+",
-        ))
-    source_names = {str(source).replace("\\", "/").lower(), source.name.lower()}
-    return [row for row in rows if row[0].replace("\\", "/").lower() not in source_names]
-
-
 def parse_drop_paths(data: str, tk_root: Tk) -> list[Path]:
     return [Path(item) for item in tk_root.tk.splitlist(data)]
 
@@ -1352,322 +1171,6 @@ def render_cursor_with_windows(path: Path, size: int) -> Image.Image | None:
     user32.ReleaseDC(None, hdc_screen)
     user32.DestroyCursor(hcursor)
     return Image.frombuffer("RGBA", (size, size), raw, "raw", "BGRA", 0, 1)
-
-
-def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
-    mapping: dict[str, Path] = {}
-    candidates = [p for p in files if p.suffix.lower() in {".cur", ".ani"}]
-    rules = [
-        ("Hand", ["hand", "link", "pointer_hand", "pointerhand", "pointing_hand", "pointinghand", "手指", "链接", "链接选择"]),
-        ("NWPen", ["pen", "nwpen", "handwriting", "ink", "hand_write", "手写"]),
-        ("Crosshair", ["cross", "crosshair", "precision", "precise", "precision_select", "precisionselect", "十字", "精确选择"]),
-        ("Pin", ["pin", "location", "locate", "position", "geo", "地图", "位置", "位置选择"]),
-        ("Person", ["person", "people", "user", "contact", "individual", "个人", "个人选择"]),
-        ("Arrow", ["arrow", "normal", "default", "left_ptr", "leftptr", "pointer_default", "正常选择"]),
-        ("Help", ["help", "question", "help_select", "helpsel", "帮助选择"]),
-        ("AppStarting", ["appstarting", "app_starting", "working", "starting", "后台运行"]),
-        ("Wait", ["busy", "wait", "waiting", "忙", "等待"]),
-        ("IBeam", ["beam", "ibeam", "text", "text_select", "textselect", "文本", "文本选择"]),
-        ("No", ["no", "unavailable", "forbidden", "blocked", "禁用", "不可用"]),
-        ("SizeNS", ["sizens", "size_ns", "vert", "vertical", "上下"]),
-        ("SizeWE", ["sizewe", "size_we", "horiz", "horizontal", "左右"]),
-        ("SizeNWSE", ["nwse", "size_nwse"]),
-        ("SizeNESW", ["nesw", "size_nesw"]),
-        ("SizeAll", ["all", "move", "sizeall", "move_cursor", "移动"]),
-        ("UpArrow", ["up", "uparrow", "alternate", "up_arrow", "向上"]),
-    ]
-    for reg, keys in rules:
-        for path in candidates:
-            if path in mapping.values():
-                continue
-            if _cursor_name_matches(path, keys):
-                mapping[reg] = path
-                break
-    numbered = {p.stem: p for p in candidates if p.stem.isdigit()}
-    for index, role in enumerate(CURSOR_ROLES, start=1):
-        key = f"{index:02d}"
-        if role.reg_name not in mapping and key in numbered:
-            mapping[role.reg_name] = numbered[key]
-    return mapping
-
-
-def _strip_inf_comment(line: str) -> str:
-    in_quote = False
-    for index, char in enumerate(line):
-        if char == '"':
-            in_quote = not in_quote
-        elif char == ";" and not in_quote:
-            return line[:index]
-    return line
-
-
-def _decode_inf_text(path: Path) -> str:
-    raw = path.read_bytes()
-    for encoding in ("utf-16", "utf-8-sig", "gbk", "cp936", "latin1"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("latin1", errors="ignore")
-
-
-def _split_inf_fields(value: str) -> list[str]:
-    fields: list[str] = []
-    buffer: list[str] = []
-    in_quote = False
-    for char in value:
-        if char == '"':
-            in_quote = not in_quote
-            continue
-        if char == "," and not in_quote:
-            fields.append("".join(buffer).strip())
-            buffer = []
-            continue
-        buffer.append(char)
-    fields.append("".join(buffer).strip())
-    return fields
-
-
-def _parse_inf_sections(text: str) -> dict[str, list[str]]:
-    sections: dict[str, list[str]] = {"": []}
-    current = ""
-    for raw_line in text.splitlines():
-        line = _strip_inf_comment(raw_line).strip()
-        if not line:
-            continue
-        if line.startswith("[") and "]" in line:
-            current = line[1:line.index("]")].strip().lower()
-            sections.setdefault(current, [])
-            continue
-        sections.setdefault(current, []).append(line)
-    return sections
-
-
-def _inf_strings(sections: dict[str, list[str]]) -> dict[str, str]:
-    strings: dict[str, str] = {}
-    for line in sections.get("strings", []):
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip().strip("%").lower()
-        parts = _split_inf_fields(value)
-        strings[key] = (parts[0] if parts else value).strip().strip('"')
-    return strings
-
-
-def _expand_inf_vars(value: str, strings: dict[str, str], depth: int = 0) -> str:
-    if depth > 8:
-        return value
-
-    def replace(match: re.Match[str]) -> str:
-        key = match.group(1).strip().lower()
-        if key.isdigit():
-            return ""
-        replacement = strings.get(key)
-        if replacement is None:
-            return match.group(0)
-        return _expand_inf_vars(replacement, strings, depth + 1)
-
-    return re.sub(r"%([^%]+)%", replace, value)
-
-
-def _normalize_inf_alias(value: str) -> str:
-    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", value.strip().strip("%").strip('"').lower())
-
-
-def _inf_alias_to_reg() -> dict[str, str]:
-    aliases: dict[str, list[str]] = {
-        "Arrow": ["arrow", "normal", "default", "left_ptr", "leftptr", "pointer", "cursor", "normal_select", "normalselect", "normalcursor", "正常选择"],
-        "Help": ["help", "helpsel", "help_select", "helpselect", "question", "帮助选择"],
-        "AppStarting": ["work", "working", "appstarting", "app_starting", "background", "busy_wait", "后台运行"],
-        "Wait": ["busy", "wait", "waiting", "等待"],
-        "Crosshair": ["cross", "crosshair", "precision", "precision_select", "precisionselect", "精确选择"],
-        "IBeam": ["text", "ibeam", "beam", "text_select", "textselect", "文本选择"],
-        "NWPen": ["pen", "nwpen", "handwriting", "hand_write", "write", "ink", "手写"],
-        "No": ["unavailable", "unavailiable", "forbidden", "blocked", "no", "不可用"],
-        "SizeNS": ["vert", "vertical", "sizens", "size_ns", "ns", "上下"],
-        "SizeWE": ["horz", "horiz", "horizontal", "sizewe", "size_we", "we", "左右"],
-        "SizeNWSE": ["dgn1", "nwse", "size_nwse", "对角线1"],
-        "SizeNESW": ["dgn2", "nesw", "size_nesw", "对角线2"],
-        "SizeAll": ["move", "all", "sizeall", "size_all", "移动"],
-        "UpArrow": ["alternate", "up", "uparrow", "up_arrow", "候选"],
-        "Hand": ["hand", "link", "pointerhand", "pointer_hand", "pointinghand", "handcursor", "链接选择"],
-        "Pin": ["pin", "location", "locate", "position", "geo", "place", "位置选择", "位置"],
-        "Person": ["person", "people", "user", "contact", "individual", "个人选择", "个人"],
-    }
-    result: dict[str, str] = {}
-    for reg in ROLE_BY_REG:
-        result[_normalize_inf_alias(reg)] = reg
-    for reg, names in aliases.items():
-        for name in names:
-            result[_normalize_inf_alias(name)] = reg
-    return result
-
-
-def _cursor_path_from_inf_value(
-    value: str,
-    root: Path,
-    by_name: dict[str, Path],
-    by_relative: dict[str, Path],
-    strings: dict[str, str],
-) -> Path | None:
-    expanded = _expand_inf_vars(value.strip().strip('"'), strings)
-    if not expanded:
-        return None
-    candidates = _split_inf_fields(expanded)
-    candidates.append(expanded)
-    for candidate in candidates:
-        cleaned = candidate.strip().strip('"').replace("\\", "/")
-        if not cleaned:
-            continue
-        relative_key = cleaned.lstrip("/").lower()
-        if relative_key in by_relative:
-            return by_relative[relative_key]
-        name = Path(cleaned).name.lower()
-        if name in by_name:
-            return by_name[name]
-        if cleaned.lower().endswith((".cur", ".ani")):
-            maybe_path = (root / cleaned).resolve()
-            try:
-                if maybe_path.exists():
-                    return maybe_path
-            except OSError:
-                pass
-    return None
-
-
-def _apply_inf_scheme_list(
-    value: str,
-    root: Path,
-    by_name: dict[str, Path],
-    by_relative: dict[str, Path],
-    strings: dict[str, str],
-    mapping: dict[str, Path],
-) -> None:
-    expanded = _expand_inf_vars(value.strip().strip('"'), strings)
-    entries = _split_inf_fields(expanded)
-    for index, role_name in enumerate(CURSOR_SCHEME_ORDER):
-        if index >= len(entries):
-            break
-        path = _cursor_path_from_inf_value(entries[index], root, by_name, by_relative, strings)
-        if path:
-            mapping[role_name] = path
-
-
-def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict[str, Path]:
-    infs = sorted(root.rglob("*.inf"))
-    files = [p for p in root.rglob("*") if p.suffix.lower() in {".cur", ".ani"}]
-    if not infs:
-        return map_files_to_roles(files) if use_filename_fallback else {}
-    mapping: dict[str, Path] = {}
-    by_name = {p.name.lower(): p for p in files}
-    by_relative = {
-        str(p.relative_to(root)).replace("\\", "/").lower(): p
-        for p in files
-    }
-    alias_to_reg = _inf_alias_to_reg()
-    for inf in infs:
-        sections = _parse_inf_sections(_decode_inf_text(inf))
-        strings = _inf_strings(sections)
-        for lines in sections.values():
-            for line in lines:
-                fields = _split_inf_fields(line)
-                normalized_fields = [field.replace("/", "\\").lower() for field in fields]
-                for index, field in enumerate(normalized_fields):
-                    if "control panel\\cursors\\schemes" in field:
-                        value_parts = [part for part in fields[index + 3:] if part]
-                        if len(value_parts) > 1 and not re.search(r"\.(cur|ani)\b|%", value_parts[0], re.I):
-                            value_parts = value_parts[1:]
-                        if value_parts:
-                            _apply_inf_scheme_list(",".join(value_parts), root, by_name, by_relative, strings, mapping)
-                        continue
-                    if "control panel\\cursors" not in field:
-                        continue
-                    if index + 1 >= len(fields):
-                        continue
-                    reg = alias_to_reg.get(_normalize_inf_alias(_expand_inf_vars(fields[index + 1], strings)))
-                    if not reg:
-                        continue
-                    for candidate in reversed(fields[index + 2:]):
-                        path = _cursor_path_from_inf_value(candidate, root, by_name, by_relative, strings)
-                        if path:
-                            mapping[reg] = path
-                            break
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                reg = alias_to_reg.get(_normalize_inf_alias(_expand_inf_vars(key, strings)))
-                if not reg:
-                    continue
-                path = _cursor_path_from_inf_value(value, root, by_name, by_relative, strings)
-                if path:
-                    mapping[reg] = path
-    if not mapping and use_filename_fallback:
-        mapping.update(map_files_to_roles(files))
-    return mapping
-
-
-def extract_import_package(source: Path, *, progress=None, cancel_event=None) -> Path:
-    if source.is_dir():
-        return source
-    target = WORK_ROOT / "imports" / sanitize_name(source.stem)
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
-    if source.suffix.lower() == ".zip":
-        safe_extract_zip(source, target, cancel_event=cancel_event, progress=progress)
-        return target
-    if source.suffix.lower() == ".7z":
-        import py7zr
-        validate_archive_members(scan_7z_archive(source))
-        if cancel_event is not None and cancel_event.is_set():
-            raise RuntimeError("导入已取消。")
-        if progress:
-            progress("正在解压 7z 压缩包", 0, 0)
-        with py7zr.SevenZipFile(source, mode="r") as archive:
-            archive.extractall(target)
-        return target
-    if source.suffix.lower() == ".rar":
-        errors: list[str] = []
-        bundled_7zip = find_bundled_7zip()
-        if bundled_7zip:
-            try:
-                validate_archive_members(scan_archive_with_7zip(source, bundled_7zip))
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("导入已取消。")
-                if progress:
-                    progress("正在解压 RAR 压缩包", 0, 0)
-                extract_rar_with_7zip(source, target, bundled_7zip)
-                return target
-            except Exception as exc:
-                errors.append(f"7-Zip: {exc}")
-        if IS_FROZEN:
-            raise RuntimeError(classify_rar_error(errors))
-        winrar = find_winrar()
-        if winrar:
-            try:
-                extract_rar_with_winrar(source, target, winrar)
-                return target
-            except Exception as exc:
-                errors.append(f"WinRAR: {exc}")
-        try:
-            import rarfile
-            with rarfile.RarFile(source) as archive:
-                archive.extractall(target)
-            return target
-        except Exception as exc:
-            errors.append(f"rarfile: {exc}")
-        raise RuntimeError(classify_rar_error(errors))
-    if source.suffix.lower() == ".exe":
-        if progress:
-            progress("正在识别 EXE 资源", 0, 0)
-        if extract_pyinstaller_assets(source, target):
-            return target
-    creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-    result = subprocess.run(["tar", "-xf", str(source), "-C", str(target)], text=True, capture_output=True, check=False, creationflags=creationflags)
-    if result.returncode == 0:
-        return target
-    raise RuntimeError(f"无法解压 {source.name}。该文件可能不是可读取的压缩包，或 EXE 不是自解压格式。")
 
 
 def startup_folder() -> Path:
@@ -2788,59 +2291,6 @@ def ani_frame_paths(path: Path) -> list[Path]:
     return frames[:60]
 
 
-def scheme_manifest(theme: str) -> tuple[Path, dict[str, str]]:
-    scheme_dir = SCHEME_LIBRARY / theme
-    manifest_path = scheme_dir / "scheme.json"
-    if not manifest_path.exists():
-        return scheme_dir, {}
-    manifest = read_json_dict(manifest_path)
-    files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
-    valid = {
-        reg_name: file_name
-        for reg_name, file_name in files.items()
-        if reg_name in ROLE_BY_REG and isinstance(file_name, str) and (scheme_dir / file_name).exists()
-    }
-    return scheme_dir, valid
-
-
-def scheme_manifest_data(theme: str) -> tuple[Path, dict]:
-    scheme_dir = SCHEME_LIBRARY / theme
-    manifest_path = scheme_dir / "scheme.json"
-    if not manifest_path.exists():
-        return scheme_dir, {}
-    data = read_json_dict(manifest_path)
-    files = data.get("files", {}) if isinstance(data, dict) else {}
-    if isinstance(files, dict):
-        data["files"] = {
-            reg_name: file_name
-            for reg_name, file_name in files.items()
-            if reg_name in ROLE_BY_REG and isinstance(file_name, str) and (scheme_dir / file_name).exists()
-        }
-    else:
-        data["files"] = {}
-    extras = data.get("extras", [])
-    if isinstance(extras, list):
-        data["extras"] = [name for name in extras if isinstance(name, str) and (scheme_dir / name).exists()]
-    else:
-        data["extras"] = []
-    return scheme_dir, data
-
-
-def scheme_is_resource_only(theme: str) -> bool:
-    _scheme_dir, data = scheme_manifest_data(theme)
-    files = data.get("files", {}) if isinstance(data, dict) else {}
-    return bool(data.get("resource_only")) or not bool(files)
-
-
-def _sync_storage_core() -> None:
-    core_storage.configure_paths(
-        app_data=APP_DATA,
-        settings_file=SETTINGS_FILE,
-        default_storage_root=DEFAULT_STORAGE_ROOT,
-        default_output_root=DEFAULT_OUTPUT_ROOT,
-    )
-
-
 def _sync_windows_core() -> None:
     core_windows.configure(
         app_data=APP_DATA,
@@ -2871,16 +2321,6 @@ def replace_directory(staging: Path, target: Path) -> None:
 
 def read_json_dict(path: Path) -> dict:
     return core_storage.read_json_dict(path)
-
-
-def load_settings() -> dict[str, str]:
-    _sync_storage_core()
-    return core_storage.load_settings(log_error=log_error)
-
-
-def save_settings(data: dict[str, str]) -> None:
-    _sync_storage_core()
-    core_storage.save_settings(data)
 
 
 def map_files_to_roles(files: list[Path]) -> dict[str, Path]:

@@ -33,3 +33,27 @@
 
 - Branch: `codex/core-split-phase1`.
 - Core split commit: `58bd0f6` (`refactor: extract cursor core modules`).
+
+## 2026-07-07 - Remove Pure Logic Duplicates
+
+### Completed
+
+- Removed legacy duplicate implementations from `main.py` for archive safety, zip extraction, RAR/7z helpers, resource import extraction, filename matching, INF parsing, and scheme manifest helpers.
+- Kept `main.py` compatibility functions routed to `cursor_core`.
+- Moved the storage sync/settings bridge earlier in `main.py` because module initialization reads settings before bottom-level compatibility wrappers are reached.
+
+### Validation
+
+- `python -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core tests`: passed.
+- `python -m unittest tests.test_cursor_metadata`: `OK`, 14 tests run, 12 skipped, 2 pure core tests passed.
+- `import main`: passed.
+- `git diff --check`: passed with only existing LF/CRLF warnings.
+
+### Pending
+
+- Remaining duplicate definitions in `main.py` are Windows/system integration functions only.
+- UI dependency tests still skipped until PySide6/qfluentwidgets are installed.
+
+### Git
+
+- Commit: pending.
