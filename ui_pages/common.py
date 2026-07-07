@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QSpinBox
 
 
@@ -37,3 +38,8 @@ def polish_spin_box(box: QSpinBox) -> None:
     except Exception:
         pass
 
+
+class TaskSignal(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+    progress = Signal(str, int, int)
