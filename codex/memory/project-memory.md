@@ -4,7 +4,8 @@
 
 - Product path remains the Python desktop application.
 - `main.py` is still the compatibility entrypoint for CLI, background, tray, packaging, and system integration.
-- `fluent_ui.py` remains the active PySide6/qfluentwidgets UI surface.
+- `fluent_ui.py` remains the active PySide6/qfluentwidgets UI surface, but it now imports extracted page modules where available.
+- `ui_pages/` holds extracted qfluentwidgets page classes and small shared UI helpers.
 - `cursor_core/` is now the business-core package for reusable logic that should survive a future WPF/WinUI shell.
 
 ## Core Boundaries
@@ -17,6 +18,13 @@
 - `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, and `.cur/.ani` file association handling.
 - `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
 
+## UI Boundaries
+
+- `ui_pages.common`: shared UI helpers currently used by extracted pages and the remaining `fluent_ui.py` pages.
+- `ui_pages.time_pages`: `SchedulePage` and `TimerPage`.
+- `ui_pages.week_page`: `WeekPage`.
+- Keep page extraction behavior-preserving for now; do not restyle or change navigation semantics during this phase.
+
 ## Compatibility Constraints
 
 - Do not change `%APPDATA%\MouseCursorThemeBuilder` or existing `scheme.json` shape in this phase.
@@ -28,5 +36,6 @@
 ## Known Gaps
 
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
-- The old implementations still exist in `main.py` above the compatibility bridge; the effective exported functions now route to `cursor_core`, but later cleanup should delete dead duplicates after packaged app verification.
+- `main.py` is now largely a compatibility bridge for extracted core behavior; remaining cleanup should wait for packaged app verification.
+- Several UI pages still live in `fluent_ui.py`; continue extracting them in small, verifiable chunks.
 - WPF/WinUI remains a future shell experiment, not part of this phase.

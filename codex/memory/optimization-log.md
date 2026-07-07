@@ -137,3 +137,28 @@
 ### Git
 
 - Cursor summary metadata commit: `a894869` (`refactor: move cursor summary metadata`).
+
+## 2026-07-07 - Schedule UI Page Extraction
+
+### Completed
+
+- Added `ui_pages/` as the first UI-page split package.
+- Moved `WeekPage` into `ui_pages.week_page`.
+- Moved `SchedulePage` and `TimerPage` into `ui_pages.time_pages`.
+- Moved the shared `polish_spin_box` helper and spinbox stylesheet into `ui_pages.common`.
+- Updated `fluent_ui.py` to import the extracted page classes while keeping the existing page layout and navigation behavior.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: `OK`, 18 tests run, 0 skipped.
+- `git diff --check`: passed with only the existing LF/CRLF warning for `fluent_ui.py`.
+
+### Pending
+
+- Continue extracting larger remaining pages from `fluent_ui.py` in small chunks.
+- Manual UI smoke check is still needed because page navigation/rendering is not covered by the current unit tests.
+
+### Git
+
+- Schedule UI extraction commit: `127e67f` (`refactor: extract schedule ui pages`).
