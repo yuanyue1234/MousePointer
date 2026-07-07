@@ -136,4 +136,4 @@
 
 ### Git
 
-- Commit: pending.
+- Cursor summary metadata commit: `a894869` (`refactor: move cursor summary metadata`).
