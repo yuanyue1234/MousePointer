@@ -162,3 +162,27 @@
 ### Git
 
 - Schedule UI extraction commit: `127e67f` (`refactor: extract schedule ui pages`).
+
+## 2026-07-07 - Switch UI Page Extraction
+
+### Completed
+
+- Moved `SwitchPage` into `ui_pages.switch_page`.
+- Kept `fluent_ui.py` as the owner of the main window and remaining large pages while importing the extracted switching page.
+- Removed now-unused `fluent_ui.py` imports left behind by the page extraction.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: `OK`, 18 tests run, 0 skipped.
+- Offscreen smoke test instantiated `ui_pages.switch_page.SwitchPage` with a fake backend and fake scheme page: `switch-page-smoke-ok`.
+- `git diff --check`: passed with only the existing LF/CRLF warning for `fluent_ui.py`.
+
+### Pending
+
+- Manual main-window navigation smoke check is still needed because the current unit tests do not exercise qfluentwidgets navigation.
+- Continue extracting `SettingsPage`, `ResourcePage`, and `SchemePage` in later small commits.
+
+### Git
+
+- Switch UI extraction commit: `1475c2d` (`refactor: extract switch ui page`).

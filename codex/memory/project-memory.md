@@ -21,6 +21,7 @@
 ## UI Boundaries
 
 - `ui_pages.common`: shared UI helpers currently used by extracted pages and the remaining `fluent_ui.py` pages.
+- `ui_pages.switch_page`: combined switching page for time, timer, weekday, and input-state switching controls.
 - `ui_pages.time_pages`: `SchedulePage` and `TimerPage`.
 - `ui_pages.week_page`: `WeekPage`.
 - Keep page extraction behavior-preserving for now; do not restyle or change navigation semantics during this phase.
