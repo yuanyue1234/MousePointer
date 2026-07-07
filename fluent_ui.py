@@ -6,8 +6,6 @@ import socket
 import sys
 import threading
 import time
-import webbrowser
-import ctypes
 from datetime import datetime
 from pathlib import Path
 
@@ -15,14 +13,9 @@ from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
-    QAbstractButton,
-    QDialog,
-    QFileDialog,
-    QLabel,
     QMenu,
     QMessageBox,
     QSystemTrayIcon,
-    QWidget,
 )
 from qfluentwidgets import (
     FluentIcon as FIF,
@@ -33,8 +26,17 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
-from cursor_core import importer as core_importer
 from ui_pages.i18n import apply_widget_language, set_translated_text, tr_text, ui_english_enabled
+from ui_pages.io_helpers import (
+    existing_directory,
+    open_file_name,
+    open_file_names,
+    open_path_no_console,
+    open_url_no_console,
+    resource_filter_reason,
+    save_file_name,
+)
+from ui_pages.popup_style import apply_popup_layer_style, style_popup_menu
 from ui_pages.resource_page import ResourcePage
 from ui_pages.scheme_page import SchemePage
 from ui_pages.scheme_widgets import (
@@ -50,198 +52,8 @@ from ui_pages.time_pages import SchedulePage, TimerPage
 from ui_pages.week_page import WeekPage
 
 
-def open_path_no_console(target) -> bool:
-    try:
-        if sys.platform.startswith("win"):
-            result = ctypes.windll.shell32.ShellExecuteW(None, "open", str(target), None, None, 1)
-            return int(result) > 32
-        return bool(webbrowser.open(str(target)))
-    except Exception:
-        return False
-
-
-def open_url_no_console(url: str) -> bool:
-    return open_path_no_console(url)
-
-
 class GuiCommandBridge(QObject):
     showRequested = Signal()
-
-
-def resource_filter_reason(path: Path) -> str:
-    return core_importer.resource_filter_reason(path)
-
-
-def create_file_dialog(
-    parent: QWidget | None,
-    title: str,
-    directory: str,
-    name_filter: str = "",
-    *,
-    file_mode: QFileDialog.FileMode = QFileDialog.FileMode.ExistingFile,
-    accept_mode: QFileDialog.AcceptMode = QFileDialog.AcceptMode.AcceptOpen,
-) -> QFileDialog:
-    dialog = QFileDialog(parent)
-    dialog.setWindowTitle(title)
-    if directory:
-        dialog.setDirectory(directory)
-    if name_filter:
-        dialog.setNameFilter(name_filter)
-    dialog.setFileMode(file_mode)
-    dialog.setAcceptMode(accept_mode)
-    return dialog
-
-
-def open_file_name(parent: QWidget | None, title: str, directory: str, name_filter: str) -> str:
-    dialog = create_file_dialog(parent, title, directory, name_filter)
-    return dialog.selectedFiles()[0] if dialog.exec() == QDialog.Accepted and dialog.selectedFiles() else ""
-
-
-def open_file_names(parent: QWidget | None, title: str, directory: str, name_filter: str) -> list[str]:
-    dialog = create_file_dialog(parent, title, directory, name_filter, file_mode=QFileDialog.FileMode.ExistingFiles)
-    return dialog.selectedFiles() if dialog.exec() == QDialog.Accepted else []
-
-
-def existing_directory(parent: QWidget | None, title: str, directory: str) -> str:
-    dialog = create_file_dialog(parent, title, directory, file_mode=QFileDialog.FileMode.Directory)
-    dialog.setOption(QFileDialog.Option.ShowDirsOnly, True)
-    return dialog.selectedFiles()[0] if dialog.exec() == QDialog.Accepted and dialog.selectedFiles() else ""
-
-
-def save_file_name(parent: QWidget | None, title: str, path: str, name_filter: str) -> str:
-    dialog = create_file_dialog(
-        parent,
-        title,
-        str(Path(path).parent) if path else "",
-        name_filter,
-        file_mode=QFileDialog.FileMode.AnyFile,
-        accept_mode=QFileDialog.AcceptMode.AcceptSave,
-    )
-    if path:
-        dialog.selectFile(str(Path(path).name))
-    return dialog.selectedFiles()[0] if dialog.exec() == QDialog.Accepted and dialog.selectedFiles() else ""
-
-
-POPUP_LAYER_QSS = """
-QMenu {
-    background-color: #ffffff;
-    border: 1px solid #dbe4f0;
-    border-radius: 8px;
-    padding: 5px;
-    color: #0f172a;
-}
-QMenu::item {
-    min-height: 26px;
-    padding: 6px 18px;
-    border-radius: 6px;
-    background-color: transparent;
-}
-QMenu::item:selected {
-    background-color: #eef6ff;
-    color: #0f172a;
-}
-QMenu::separator {
-    height: 1px;
-    background: #e2e8f0;
-    margin: 5px 8px;
-}
-QMenu, QFrame, QListView, QListWidget {
-    background-color: #ffffff;
-}
-QListView, QListWidget {
-    background-color: #ffffff;
-    border: none;
-    border-radius: 0;
-    padding: 2px;
-    color: #0f172a;
-    outline: 0;
-    selection-background-color: #eef6ff;
-    selection-color: #0f172a;
-}
-QListView::viewport, QListWidget::viewport {
-    background-color: #ffffff;
-    border: none;
-}
-QListView::item, QListWidget::item {
-    min-height: 28px;
-    padding: 5px 8px;
-    border-radius: 6px;
-}
-QListView::item:selected, QListWidget::item:selected {
-    background-color: #eef6ff;
-    color: #0f172a;
-}
-"""
-
-_COMBO_MENU_PATCHED = False
-
-
-def polish_combo_menu(menu):
-    if menu is None:
-        return menu
-    try:
-        menu.setAttribute(Qt.WA_TranslucentBackground, False)
-        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
-        menu.setStyleSheet(POPUP_LAYER_QSS)
-        menu.setAutoFillBackground(True)
-        if menu.layout():
-            menu.layout().setContentsMargins(1, 1, 1, 1)
-        menu.setGraphicsEffect(None)
-    except Exception:
-        pass
-    for name in ("view", "listWidget"):
-        view = getattr(menu, name, None)
-        if view is None:
-            continue
-        try:
-            view.setStyleSheet(POPUP_LAYER_QSS)
-            view.setAutoFillBackground(True)
-            view.viewport().setAutoFillBackground(True)
-            view.viewport().setStyleSheet("background-color: #ffffff; border: none;")
-            view.setGraphicsEffect(None)
-        except Exception:
-            pass
-    return menu
-
-
-def install_combo_menu_patch() -> None:
-    global _COMBO_MENU_PATCHED
-    if _COMBO_MENU_PATCHED:
-        return
-    try:
-        from qfluentwidgets.components.widgets.combo_box import ComboBoxBase
-    except Exception:
-        return
-    original = getattr(ComboBoxBase, "_mouse_pointer_original_create_combo_menu", None)
-    if original is None:
-        original = ComboBoxBase._createComboMenu
-        setattr(ComboBoxBase, "_mouse_pointer_original_create_combo_menu", original)
-
-    def patched_create_combo_menu(self):
-        menu = original(self)
-        try:
-            if self.width() > 0:
-                menu.setMinimumWidth(self.width())
-        except Exception:
-            pass
-        return polish_combo_menu(menu)
-
-    ComboBoxBase._createComboMenu = patched_create_combo_menu
-    _COMBO_MENU_PATCHED = True
-
-
-def apply_popup_layer_style(app: QApplication, *, force: bool = False) -> None:
-    install_combo_menu_patch()
-    if app.property("mousePointerPopupLayerStyled") and not force:
-        return
-    current = app.styleSheet() or ""
-    if POPUP_LAYER_QSS.strip() not in current:
-        app.setStyleSheet(current + "\n" + POPUP_LAYER_QSS)
-    app.setProperty("mousePointerPopupLayerStyled", True)
-
-
-def style_popup_menu(menu: QMenu) -> QMenu:
-    return polish_combo_menu(menu)
 
 
 class MousePointerFluentWindow(FluentWindow):
