@@ -257,3 +257,26 @@
 ### Git
 
 - Scheme widget extraction commit: `8a446c2` (`refactor: extract scheme ui widgets`).
+
+## 2026-07-07 - Scheme UI Page Extraction
+
+### Completed
+
+- Moved `SchemePage` into `ui_pages.scheme_page`.
+- Converted its dependencies on `fluent_ui.py` helper functions to constructor-injected callbacks.
+- Updated the main window to instantiate the extracted page with file-dialog, path-opening, translation, and resource-filter helpers.
+- Reduced `fluent_ui.py` to main-window/tray/startup glue plus shared helpers.
+
+### Validation
+
+- Lightweight syntax/import check only: `.venv\Scripts\python.exe -m compileall fluent_ui.py ui_pages`: passed.
+- Full unit tests, package build, and real UI/system smoke tests intentionally deferred until migration is complete.
+
+### Pending
+
+- Decide whether to move remaining helper functions (`open_path`, file dialogs, translation, popup styling) out of `fluent_ui.py`.
+- After migration: build once and produce the requested one-time test list.
+
+### Git
+
+- Scheme UI extraction commit: `5742b7f` (`refactor: extract scheme ui page`).
