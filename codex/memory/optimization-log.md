@@ -32,5 +32,4 @@
 ### Git
 
 - Branch: `codex/core-split-phase1`.
-- Commit: pending.
-
+- Core split commit: `58bd0f6` (`refactor: extract cursor core modules`).
