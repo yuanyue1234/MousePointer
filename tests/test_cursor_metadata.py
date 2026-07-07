@@ -11,6 +11,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cursor_core import switching as core_switching
+from cursor_core.cursors import cursor_kind_summary_text as core_cursor_kind_summary_text
 from cursor_core.inf import parse_inf_mapping as core_parse_inf_mapping
 from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
 
@@ -118,6 +119,16 @@ HKCU,"Control Panel\\Cursors\\Schemes","%SchemeName%",,"{scheme_value}"
             now=datetime(2026, 7, 7, 9, 0),
         )
         self.assertEqual(text, "07-07 09:30 Morning Scheme")
+
+    def test_core_cursor_kind_summary_text_counts_cur_and_ani(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ["arrow.cur", "busy.ani", "preview.png"]:
+                (root / name).write_bytes(b"")
+            self.assertEqual(
+                core_cursor_kind_summary_text(root, {"Arrow": "arrow.cur", "Wait": "busy.ani", "Preview": "preview.png"}),
+                "动 1  静 1",
+            )
 
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)

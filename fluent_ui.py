@@ -71,7 +71,11 @@ from qfluentwidgets import (
 )
 
 from cursor_core import importer as core_importer
-from cursor_core.cursors import cursor_kind as core_cursor_kind
+from cursor_core.cursors import (
+    cursor_kind as core_cursor_kind,
+    cursor_kind_summary as core_cursor_kind_summary,
+    cursor_kind_summary_text as core_cursor_kind_summary_text,
+)
 
 
 def open_path_no_console(target) -> bool:
@@ -508,25 +512,11 @@ def cursor_kind_badge(path: Path | None) -> str:
 
 
 def cursor_kind_summary(scheme_dir: Path, files: dict[str, str]) -> tuple[int, int]:
-    ani_count = 0
-    cur_count = 0
-    for file_name in files.values():
-        suffix = (scheme_dir / file_name).suffix.lower()
-        if suffix == ".ani":
-            ani_count += 1
-        elif suffix == ".cur":
-            cur_count += 1
-    return ani_count, cur_count
+    return core_cursor_kind_summary(scheme_dir, files)
 
 
 def cursor_kind_summary_text(scheme_dir: Path, files: dict[str, str]) -> str:
-    ani_count, cur_count = cursor_kind_summary(scheme_dir, files)
-    parts = []
-    if ani_count:
-        parts.append(f"\u52a8 {ani_count}")
-    if cur_count:
-        parts.append(f"\u9759 {cur_count}")
-    return "  ".join(parts)
+    return core_cursor_kind_summary_text(scheme_dir, files)
 
 
 def set_label_visible_after_parent(label: QLabel, visible: bool) -> None:

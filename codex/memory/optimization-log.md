@@ -120,3 +120,20 @@
 ### Git
 
 - Switching core extraction commit: `3ff1057` (`refactor: extract schedule switching core`).
+
+## 2026-07-07 - Cursor Metadata Summary Core
+
+### Completed
+
+- Moved cursor kind summary counting/text into `cursor_core.cursors`.
+- Kept `fluent_ui.py` wrapper functions for UI compatibility.
+- Added a pure test for `.ani/.cur` summary text.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: `OK`, 18 tests run, 0 skipped.
+
+### Git
+
+- Commit: pending.

@@ -86,3 +86,24 @@ def cursor_kind(path: Path | None) -> str:
         return "静"
     return ""
 
+
+def cursor_kind_summary(scheme_dir: Path, files: dict[str, str]) -> tuple[int, int]:
+    ani_count = 0
+    cur_count = 0
+    for file_name in files.values():
+        suffix = (scheme_dir / file_name).suffix.lower()
+        if suffix == ".ani":
+            ani_count += 1
+        elif suffix == ".cur":
+            cur_count += 1
+    return ani_count, cur_count
+
+
+def cursor_kind_summary_text(scheme_dir: Path, files: dict[str, str]) -> str:
+    ani_count, cur_count = cursor_kind_summary(scheme_dir, files)
+    parts = []
+    if ani_count:
+        parts.append(f"动 {ani_count}")
+    if cur_count:
+        parts.append(f"静 {cur_count}")
+    return "  ".join(parts)
