@@ -22,6 +22,8 @@
 
 - `ui_pages.common`: shared UI helpers and `TaskSignal` currently used by extracted pages and the remaining `fluent_ui.py` pages.
 - `ui_pages.i18n`: Chinese/English UI text mapping and widget language application helpers.
+- `ui_pages.io_helpers`: path opening, file/folder dialog helpers, and UI-facing resource filter wrapper.
+- `ui_pages.popup_style`: popup/menu stylesheet and qfluentwidgets combo menu patching.
 - `ui_pages.resource_page`: resource-library page for resource import, resource-only scheme browsing, preview, apply, delete, restore, and grid/list switching.
 - `ui_pages.scheme_page`: main scheme editor page for role mapping, import, replacement resources, live preview, cursor size, apply, restore, export preview, and installer generation.
 - `ui_pages.scheme_widgets`: shared scheme/resource widgets, preview widgets, hotspot dialog, cursor row, cursor preview window, and cursor preview/chip helpers.
