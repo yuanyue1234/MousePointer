@@ -56,4 +56,27 @@
 
 ### Git
 
+- Duplicate core cleanup commit: `f69b4ab` (`refactor: remove duplicated core logic`).
+
+## 2026-07-07 - Remove Windows Duplicates
+
+### Completed
+
+- Adjusted `cursor_core.windows` to preserve legacy behavior for default cursor lookup, cursor size tolerance, and file association backup keys.
+- Removed duplicate Windows/system public functions from `main.py`.
+- Removed unused file association helper implementations from `main.py`; these now live in `cursor_core.windows`.
+
+### Validation
+
+- `python -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core tests`: passed.
+- `python -m unittest tests.test_cursor_metadata`: `OK`, 14 tests run, 12 skipped, 2 pure core tests passed.
+- Static check confirmed legacy file association keys remain in `cursor_core.windows`: `file_assoc_backup_cur`, `file_assoc_backup_ani`, `cursor_file_association_enabled`.
+
+### Pending
+
+- Real Windows system behavior still needs manual verification because registry/cursor operations are not exercised by unit tests.
+- UI dependency tests still skipped until PySide6/qfluentwidgets are installed.
+
+### Git
+
 - Commit: pending.

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -63,13 +64,17 @@ def default_cursor_path(role_or_reg) -> Path | None:
     file_name = DEFAULT_CURSOR_FILES.get(role.reg_name)
     if not file_name:
         return None
-    return Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Cursors" / file_name
+    path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Cursors" / file_name
+    return path if path.exists() else None
 
 
 def set_system_cursor_size(pixels: int) -> None:
     pixels = max(1, min(256, int(pixels)))
-    if get_current_cursor_size() == pixels:
-        return
+    try:
+        if get_current_cursor_size() == pixels:
+            return
+    except Exception:
+        pass
     if pixels <= 32:
         level = 1
     elif pixels >= 256:
@@ -78,8 +83,11 @@ def set_system_cursor_size(pixels: int) -> None:
         level = max(1, min(15, int(round((pixels - 32) / 16.0)) + 1))
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
         winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, pixels)
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, level)
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, level)
+    except Exception:
+        pass
     SPI_SETCURSORBASESIZE = 0x2029
     SPIF_UPDATEINIFILE = 0x01
     SPIF_SENDCHANGE = 0x02
@@ -125,7 +133,7 @@ def default_cursor_scheme_files() -> dict[str, str]:
 
 
 def current_cursor_scheme_data() -> dict:
-    data = {"saved_at": __import__("datetime").datetime.now().isoformat(), "values": {}}
+    data = {"saved_at": datetime.now().isoformat(), "values": {}}
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_QUERY_VALUE) as key:
         for name in ["", "Scheme Source", *[role.reg_name for role in CURSOR_ROLES]]:
             try:
@@ -255,9 +263,7 @@ def read_class_value(path: str, value_name: str = "") -> str:
             with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as key:
                 value, _kind = winreg.QueryValueEx(key, value_name)
                 return str(value)
-        except FileNotFoundError:
-            continue
-        except OSError:
+        except (FileNotFoundError, OSError):
             continue
     return ""
 
@@ -267,21 +273,18 @@ def read_machine_class_value(path: str, value_name: str = "") -> str:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"Software\\Classes\\{path}", 0, winreg.KEY_READ) as key:
             value, _kind = winreg.QueryValueEx(key, value_name)
             return str(value)
-    except FileNotFoundError:
-        return ""
-    except OSError:
+    except (FileNotFoundError, OSError):
         return ""
 
 
 def default_icon_for_cursor_extension(ext: str, current_prog_id: str = "") -> str:
-    icon = ""
-    if current_prog_id:
-        icon = read_class_value(f"{current_prog_id}\\DefaultIcon")
-    if not icon:
-        icon = read_machine_class_value(f"{ext}\\DefaultIcon")
-    if not icon:
-        icon = read_class_value(f"{ext}\\DefaultIcon")
-    return icon
+    for prog_id in (current_prog_id, read_machine_class_value(ext), read_class_value(ext)):
+        if not prog_id or prog_id in {CUR_FILE_PROG_ID, ANI_FILE_PROG_ID}:
+            continue
+        icon_value = read_class_value(f"{prog_id}\\DefaultIcon") or read_machine_class_value(f"{prog_id}\\DefaultIcon")
+        if icon_value:
+            return icon_value
+    return ""
 
 
 def write_hkcu_class_value(path: str, value: str, value_name: str = "") -> None:
@@ -300,9 +303,13 @@ def delete_hkcu_class_tree(path: str) -> None:
                 delete_hkcu_class_tree(f"{path}\\{child}")
     except FileNotFoundError:
         return
+    except OSError:
+        return
     try:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{path}")
     except FileNotFoundError:
+        pass
+    except OSError:
         pass
 
 
@@ -316,37 +323,36 @@ def _save(data: dict) -> None:
 
 
 def _restore_extension_association(ext: str, prog_id: str, backup_key: str) -> None:
-    data = _settings()
-    previous = str(data.get(backup_key, "") or "")
     current = read_hkcu_class_value(ext)
+    saved = _settings().get(backup_key, "")
     if current == prog_id:
-        if previous:
-            write_hkcu_class_value(ext, previous)
+        if saved:
+            write_hkcu_class_value(ext, saved)
         else:
             delete_hkcu_class_tree(ext)
-    delete_hkcu_class_tree(prog_id)
 
 
 def register_cursor_file_associations(exe_path: Path | None = None) -> None:
     command = preview_cursor_command(exe_path)
     data = _settings()
-    for ext, prog_id, description in (
-        (".cur", CUR_FILE_PROG_ID, "Windows Cursor"),
-        (".ani", ANI_FILE_PROG_ID, "Windows Animated Cursor"),
+    for ext, prog_id, label, backup_key, icon_backup_key in (
+        (".cur", CUR_FILE_PROG_ID, "Mouse Pointer Cursor File", "file_assoc_backup_cur", "file_assoc_backup_cur_icon"),
+        (".ani", ANI_FILE_PROG_ID, "Mouse Pointer Animated Cursor File", "file_assoc_backup_ani", "file_assoc_backup_ani_icon"),
     ):
-        backup_key = f"file_assoc_backup_{ext}"
-        icon_backup_key = f"file_assoc_icon_backup_{ext}"
         current = read_hkcu_class_value(ext)
-        if current and current != prog_id and backup_key not in data:
+        if current != prog_id and backup_key not in data:
             data[backup_key] = current
-        if icon_backup_key not in data:
+        if current != prog_id and icon_backup_key not in data:
             data[icon_backup_key] = default_icon_for_cursor_extension(ext, current)
-        icon_value = str(data.get(icon_backup_key, "") or default_icon_for_cursor_extension(ext, current) or "")
         write_hkcu_class_value(ext, prog_id)
-        write_hkcu_class_value(prog_id, description)
-        write_hkcu_class_value(f"{prog_id}\\shell\\open\\command", command)
+        write_hkcu_class_value(prog_id, label)
+        icon_value = str(data.get(icon_backup_key, "") or default_icon_for_cursor_extension(ext, current) or "")
         if icon_value:
             write_hkcu_class_value(f"{prog_id}\\DefaultIcon", icon_value)
+        else:
+            delete_hkcu_class_tree(f"{prog_id}\\DefaultIcon")
+        write_hkcu_class_value(f"{prog_id}\\shell\\open\\command", command)
+    data["cursor_file_association_enabled"] = "1"
     _save(data)
     try:
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
@@ -355,11 +361,17 @@ def register_cursor_file_associations(exe_path: Path | None = None) -> None:
 
 
 def unregister_cursor_file_associations() -> None:
-    for ext, prog_id in (
-        (".cur", CUR_FILE_PROG_ID),
-        (".ani", ANI_FILE_PROG_ID),
-    ):
-        _restore_extension_association(ext, prog_id, f"file_assoc_backup_{ext}")
+    _restore_extension_association(".cur", CUR_FILE_PROG_ID, "file_assoc_backup_cur")
+    _restore_extension_association(".ani", ANI_FILE_PROG_ID, "file_assoc_backup_ani")
+    delete_hkcu_class_tree(CUR_FILE_PROG_ID)
+    delete_hkcu_class_tree(ANI_FILE_PROG_ID)
+    data = _settings()
+    data["cursor_file_association_enabled"] = "0"
+    data.pop("file_assoc_backup_cur", None)
+    data.pop("file_assoc_backup_ani", None)
+    data.pop("file_assoc_backup_cur_icon", None)
+    data.pop("file_assoc_backup_ani_icon", None)
+    _save(data)
     try:
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
     except Exception:
@@ -371,4 +383,3 @@ def apply_cursor_file_association_setting(enabled: bool, exe_path: Path | None =
         register_cursor_file_associations(exe_path)
     else:
         unregister_cursor_file_associations()
-
