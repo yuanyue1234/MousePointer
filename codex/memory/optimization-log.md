@@ -211,3 +211,26 @@
 ### Git
 
 - Settings UI extraction commit: `7574f30` (`refactor: extract settings ui page`).
+
+## 2026-07-07 - Resource UI Page Extraction
+
+### Completed
+
+- Moved `ResourcePage` into `ui_pages.resource_page`.
+- Kept shared visual widgets (`DropArea`, `CursorPreview`) in `fluent_ui.py` for now and injected them into `ResourcePage`.
+- Updated the main window to construct `ResourcePage` through the new module.
+
+### Validation
+
+- Lightweight syntax/import check only: `.venv\Scripts\python.exe -m compileall fluent_ui.py ui_pages`: passed.
+- Full unit tests, package build, and real UI/system smoke tests intentionally deferred until the remaining migration is complete.
+
+### Pending
+
+- Move shared scheme/resource widgets out of `fluent_ui.py`.
+- Extract `SchemePage`, then leave `fluent_ui.py` focused on helpers and the main window.
+- After all migration: build once and produce the requested one-time test list.
+
+### Git
+
+- Resource UI extraction commit: `ba29176` (`refactor: extract resource ui page`).
