@@ -280,3 +280,25 @@
 ### Git
 
 - Scheme UI extraction commit: `5742b7f` (`refactor: extract scheme ui page`).
+
+## 2026-07-07 - UI I18n Helper Extraction
+
+### Completed
+
+- Moved Chinese/English text mapping and widget-language helpers into `ui_pages.i18n`.
+- Updated `fluent_ui.py` to import i18n helpers from the new module.
+
+### Validation
+
+- Lightweight syntax/import check only: `.venv\Scripts\python.exe -m compileall fluent_ui.py ui_pages`: passed.
+- Import sanity check: `.venv\Scripts\python.exe -c "import fluent_ui; print('fluent-ui-import-ok')"` passed.
+- Full unit tests, package build, and real UI/system smoke tests intentionally deferred until migration is complete.
+
+### Pending
+
+- Move remaining file-dialog/path/popup helper code out of `fluent_ui.py`.
+- After migration: build once and produce the requested one-time test list.
+
+### Git
+
+- UI i18n extraction commit: `6375b04` (`refactor: extract ui i18n helpers`).
