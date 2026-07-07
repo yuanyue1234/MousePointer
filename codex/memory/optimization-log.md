@@ -96,3 +96,27 @@
 ### Git
 
 - Storage sync fix commit: `d779e1e` (`fix: sync core storage root`).
+
+## 2026-07-07 - Restore Venv And Extract Switching Core
+
+### Completed
+
+- Recreated local `.venv` and installed pinned dependencies from `requirements.txt`.
+- Verified PySide6/qfluentwidgets tests now run instead of being skipped.
+- Added `cursor_core.switching` for available scheme listing, scheduled picking, input-state scheme resolution, next-switch text, and schedule-state loading.
+- Updated `main.py` switching functions to route through `cursor_core.switching`.
+- Added pure tests for input switch resolution, timer sequence index persistence, and next-switch text calculation.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: `OK`, 17 tests run, 0 skipped.
+
+### Pending
+
+- Real background switching still needs manual runtime validation because the loop depends on wall-clock and input-state events.
+- `.venv` is intentionally ignored and not committed.
+
+### Git
+
+- Commit: pending.

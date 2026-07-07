@@ -22,9 +22,8 @@ import urllib.request
 import webbrowser
 import winreg
 import zlib
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-import random
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -32,6 +31,7 @@ from cursor_core import importer as core_importer
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
 from cursor_core import storage as core_storage
+from cursor_core import switching as core_switching
 from cursor_core import windows as core_windows
 from cursor_core.cursors import (
     CURSOR_ROLES,
@@ -1635,57 +1635,28 @@ def run_background() -> None:
 
 
 def available_scheme_names() -> list[str]:
-    if not SCHEME_LIBRARY.exists():
-        return []
-    names = []
-    for path in SCHEME_LIBRARY.iterdir():
-        if path.is_dir() and (path / "scheme.json").exists():
-            names.append(path.name)
-    return sorted(names, key=lambda name: scheme_order_value(SCHEME_LIBRARY / name))
+    return core_switching.available_scheme_names(SCHEME_LIBRARY, scheme_order_value)
 
 
 def pick_scheduled_scheme(value: str, order: str = "顺序", index: int = 0, selected_schemes: list[str] | None = None) -> str:
-    all_names = available_scheme_names()
-    selected = [name for name in (selected_schemes or []) if name in all_names]
-    names = selected or all_names
-    if not names:
-        return ""
-    if value == RANDOM_SCHEME_VALUE or order == "随机":
-        return random.choice(names)
-    # 顺序：按 scheme_library 中的排序依次切换
-    if value == "顺序":
-        if selected:
-            return names[index % len(names)]
-        try:
-            current = SCHEDULE_FILE.exists() and json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            current = None
-        seq_index = 0
-        if isinstance(current, list):
-            for item in current:
-                if item.get("mode") == "timer":
-                    seq_index = int(item.get("sequential_index", 0) or 0)
-                    break
-        seq_index = (seq_index + 1) % len(names)
-        if isinstance(current, list):
-            for item in current:
-                if item.get("mode") == "timer":
-                    item["sequential_index"] = seq_index
-                    break
-            try:
-                SCHEDULE_FILE.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-            except Exception:
-                pass
-        return names[seq_index]
-    # 固定方案名
-    return value
+    return core_switching.pick_scheduled_scheme(
+        value,
+        all_names=available_scheme_names(),
+        schedule_file=SCHEDULE_FILE,
+        random_scheme_value=RANDOM_SCHEME_VALUE,
+        order=order,
+        index=index,
+        selected_schemes=selected_schemes,
+    )
 
 
 def resolve_input_switch_scheme(item: dict, state: str) -> str:
-    scheme = str(item.get(f"{state}_scheme", "") or "").strip()
-    if not scheme or scheme == RANDOM_SCHEME_VALUE:
-        return ""
-    return scheme if scheme in available_scheme_names() else ""
+    return core_switching.resolve_input_switch_scheme(
+        item,
+        state,
+        all_names=available_scheme_names(),
+        random_scheme_value=RANDOM_SCHEME_VALUE,
+    )
 
 
 def focused_window_handle() -> int:
@@ -1762,58 +1733,11 @@ def apply_library_scheme(theme: str) -> None:
 
 
 def next_switch_text(schedule_items: list[dict[str, str]], week_items: dict[str, str]) -> str:
-    now = datetime.now()
-    candidates = []
-    for item in schedule_items:
-        if item.get("mode") == "timer":
-            interval = int(item.get("interval_seconds") or 0)
-            if interval > 0:
-                selected = item.get("selected_schemes")
-                if isinstance(selected, list) and selected:
-                    scheme = f"{item.get('order', '顺序')} {len(selected)} 个方案"
-                else:
-                    scheme = item.get("scheme", "")
-                candidates.append((now + timedelta(seconds=interval), scheme))
-            continue
-        at = item.get("time", "")
-        scheme = item.get("scheme", "")
-        if re.fullmatch(r"\d{2}:\d{2}", at) and scheme:
-            hour, minute = map(int, at.split(":"))
-            target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if target < now:
-                target = target.replace(day=target.day) + timedelta(days=1)
-            candidates.append((target, scheme))
-    for offset in range(7):
-        day = (now.weekday() + offset) % 7
-        scheme = week_items.get(str(day))
-        if not scheme:
-            continue
-        target = (now + timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
-        if target <= now:
-            target = target + timedelta(days=7)
-        candidates.append((target, scheme))
-    if not candidates:
-        return ""
-    target, scheme = min(candidates, key=lambda item: item[0])
-    return f"{target:%m-%d %H:%M} {scheme}"
+    return core_switching.next_switch_text(schedule_items, week_items)
 
 
 def load_schedule_state() -> tuple[list[dict[str, str]], dict[str, str]]:
-    items: list[dict[str, str]] = []
-    week_items: dict[str, str] = {}
-    try:
-        if SCHEDULE_FILE.exists():
-            data = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
-            items = data if isinstance(data, list) else []
-    except Exception as exc:
-        log_error("读取时间切换配置失败", exc)
-    try:
-        if WEEK_SCHEDULE_FILE.exists():
-            data = json.loads(WEEK_SCHEDULE_FILE.read_text(encoding="utf-8"))
-            week_items = data if isinstance(data, dict) else {}
-    except Exception as exc:
-        log_error("读取星期切换配置失败", exc)
-    return items, week_items
+    return core_switching.load_schedule_state(SCHEDULE_FILE, WEEK_SCHEDULE_FILE, log_error=log_error)
 
 
 def desktop_folder() -> Path:

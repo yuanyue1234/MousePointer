@@ -15,6 +15,7 @@
 - `cursor_core.storage`: JSON helpers, settings access, and scheme manifest helpers.
 - `cursor_core.importer`: archive safety validation, zip extraction, RAR/7z helpers, import package extraction, and resource filtering.
 - `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, and `.cur/.ani` file association handling.
+- `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
 
 ## Compatibility Constraints
 
@@ -22,11 +23,10 @@
 - Keep `main.py` function names available because UI pages and tests still import the backend module directly.
 - Keep UI layout and visual behavior unchanged during core extraction.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
-- The local workspace currently has no `.venv`; baseline validation uses system `python` 3.14.2.
+- `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
 
 ## Known Gaps
 
-- Existing UI-dependent unit tests are skipped when PySide6/qfluentwidgets are not installed.
+- System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - The old implementations still exist in `main.py` above the compatibility bridge; the effective exported functions now route to `cursor_core`, but later cleanup should delete dead duplicates after packaged app verification.
 - WPF/WinUI remains a future shell experiment, not part of this phase.
-

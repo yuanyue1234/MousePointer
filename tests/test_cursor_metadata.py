@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import os
+import json
 import tempfile
 import unittest
 from unittest import mock
+from datetime import datetime
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from cursor_core import switching as core_switching
 from cursor_core.inf import parse_inf_mapping as core_parse_inf_mapping
 from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
 
@@ -78,6 +81,43 @@ HKCU,"Control Panel\\Cursors\\Schemes","%SchemeName%",,"{scheme_value}"
             self.assertEqual(mapping["Hand"].name, "hand.cur")
             self.assertEqual(mapping["Pin"].name, "pin.cur")
             self.assertEqual(mapping["Person"].name, "person.cur")
+
+    def test_core_switching_resolves_existing_input_scheme_only(self) -> None:
+        names = ["Mouse Scheme 1", "Mouse Scheme 2"]
+        item = {
+            "zh_scheme": "Mouse Scheme 1",
+            "en_scheme": "Not Existing",
+            "upper_scheme": core_switching.RANDOM_SCHEME_VALUE,
+        }
+        self.assertEqual(core_switching.resolve_input_switch_scheme(item, "zh", all_names=names), "Mouse Scheme 1")
+        self.assertEqual(core_switching.resolve_input_switch_scheme(item, "en", all_names=names), "")
+        self.assertEqual(core_switching.resolve_input_switch_scheme(item, "upper", all_names=names), "")
+
+    def test_core_switching_sequence_updates_timer_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            schedule_file = Path(tmp) / "schedule.json"
+            schedule_file.write_text(json.dumps([{"mode": "timer", "sequential_index": 0}], ensure_ascii=False), encoding="utf-8")
+
+            picked = core_switching.pick_scheduled_scheme(
+                "顺序",
+                all_names=["A", "B", "C"],
+                schedule_file=schedule_file,
+            )
+            saved = json.loads(schedule_file.read_text(encoding="utf-8"))
+
+            self.assertEqual(picked, "B")
+            self.assertEqual(saved[0]["sequential_index"], 1)
+
+    def test_core_switching_next_text_uses_nearest_candidate(self) -> None:
+        text = core_switching.next_switch_text(
+            [
+                {"mode": "timer", "interval_seconds": "3600", "scheme": "Timer Scheme"},
+                {"mode": "time", "time": "09:30", "scheme": "Morning Scheme"},
+            ],
+            {"1": "Tuesday Scheme"},
+            now=datetime(2026, 7, 7, 9, 0),
+        )
+        self.assertEqual(text, "07-07 09:30 Morning Scheme")
 
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
