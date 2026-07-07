@@ -95,4 +95,4 @@
 
 ### Git
 
-- Commit: pending.
+- Storage sync fix commit: `d779e1e` (`fix: sync core storage root`).
