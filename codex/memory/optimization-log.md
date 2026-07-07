@@ -234,3 +234,26 @@
 ### Git
 
 - Resource UI extraction commit: `ba29176` (`refactor: extract resource ui page`).
+
+## 2026-07-07 - Scheme Widget Extraction
+
+### Completed
+
+- Added `ui_pages.scheme_widgets` for shared scheme/resource UI components.
+- Moved `DropArea`, `SegmentedSizeBar`, `CursorPreview`, `ReplacementDropArea`, `PreviewPane`, `HotspotDialog`, `CursorPreviewWindow`, `CursorRow`, and extra resource item widgets out of `fluent_ui.py`.
+- Moved cursor preview/chip helpers (`pixmap_from_image`, `role_icon_path`, `cursor_kind_summary_text`, `style_summary_chip`, etc.) with those widgets.
+- Cleaned now-unused image conversion, drag/drop, and cursor metadata imports from `fluent_ui.py`.
+
+### Validation
+
+- Lightweight syntax/import check only: `.venv\Scripts\python.exe -m compileall fluent_ui.py ui_pages`: passed.
+- Full unit tests, package build, and real UI/system smoke tests intentionally deferred until migration is complete.
+
+### Pending
+
+- Extract `SchemePage`.
+- After all migration: build once and produce the requested one-time test list.
+
+### Git
+
+- Scheme widget extraction commit: `8a446c2` (`refactor: extract scheme ui widgets`).
