@@ -20,7 +20,8 @@
 
 ## UI Boundaries
 
-- `ui_pages.common`: shared UI helpers currently used by extracted pages and the remaining `fluent_ui.py` pages.
+- `ui_pages.common`: shared UI helpers and `TaskSignal` currently used by extracted pages and the remaining `fluent_ui.py` pages.
+- `ui_pages.settings_page`: settings page for storage root, startup, taskbar hiding, file association, language, updates, shortcuts, diagnostics, and restore helpers.
 - `ui_pages.switch_page`: combined switching page for time, timer, weekday, and input-state switching controls.
 - `ui_pages.time_pages`: `SchedulePage` and `TimerPage`.
 - `ui_pages.week_page`: `WeekPage`.

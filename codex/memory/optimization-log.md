@@ -186,3 +186,28 @@
 ### Git
 
 - Switch UI extraction commit: `1475c2d` (`refactor: extract switch ui page`).
+
+## 2026-07-07 - Settings UI Page Extraction
+
+### Completed
+
+- Moved `SettingsPage` into `ui_pages.settings_page`.
+- Moved `TaskSignal` into `ui_pages.common` so extracted pages can run background tasks without importing `fluent_ui.py`.
+- Kept file dialogs, path opening, URL opening, and translation helpers owned by `fluent_ui.py` and injected them into `SettingsPage`.
+- Removed now-unused `LineEdit` import from `fluent_ui.py`.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: `OK`, 18 tests run, 0 skipped.
+- Offscreen smoke test instantiated `ui_pages.settings_page.SettingsPage` with a fake backend: `settings-page-smoke-ok`.
+- `git diff --check`: passed with only existing LF/CRLF warnings for touched files.
+
+### Pending
+
+- Manual settings-page smoke check remains needed for real Windows startup, file association, update, shortcut, diagnostics, and restore operations.
+- Continue extracting `ResourcePage` and `SchemePage` in later small commits.
+
+### Git
+
+- Settings UI extraction commit: `7574f30` (`refactor: extract settings ui page`).
