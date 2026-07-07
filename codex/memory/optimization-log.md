@@ -119,4 +119,4 @@
 
 ### Git
 
-- Commit: pending.
+- Switching core extraction commit: `3ff1057` (`refactor: extract schedule switching core`).
