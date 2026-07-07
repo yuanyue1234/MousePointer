@@ -70,6 +70,9 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
+from cursor_core import importer as core_importer
+from cursor_core.cursors import cursor_kind as core_cursor_kind
+
 
 def open_path_no_console(target) -> bool:
     try:
@@ -438,22 +441,7 @@ CURSOR_RESOURCE_MAX_BYTES = 8 * 1024 * 1024
 
 
 def resource_filter_reason(path: Path) -> str:
-    suffix = path.suffix.lower()
-    if not path.is_file():
-        return "不是文件"
-    if suffix in DOCUMENT_RESOURCE_EXTS:
-        return "文档或链接文件已排除"
-    if suffix not in EXTRA_RESOURCE_EXTS:
-        return "不支持的资源格式"
-    try:
-        size = path.stat().st_size
-    except OSError as exc:
-        return f"无法读取大小：{exc}"
-    if suffix in IMAGE_RESOURCE_EXTS and size > IMAGE_RESOURCE_MAX_BYTES:
-        return "图片/GIF/ICO 超过 1MB"
-    if suffix in CURSOR_RESOURCE_EXTS and size > CURSOR_RESOURCE_MAX_BYTES:
-        return "鼠标指针文件超过 8MB"
-    return ""
+    return core_importer.resource_filter_reason(path)
 
 
 def create_file_dialog(
@@ -516,14 +504,7 @@ def pixmap_from_image(image: Image.Image, target_size: int | None = None) -> QPi
 
 
 def cursor_kind_badge(path: Path | None) -> str:
-    if not path:
-        return ""
-    suffix = path.suffix.lower()
-    if suffix == ".ani":
-        return "\u52a8"
-    if suffix == ".cur":
-        return "\u9759"
-    return ""
+    return core_cursor_kind(path)
 
 
 def cursor_kind_summary(scheme_dir: Path, files: dict[str, str]) -> tuple[int, int]:

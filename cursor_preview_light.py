@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cursor_core.cursors import cursor_kind
+
 
 PREVIEW_QSS = """
 QWidget {
@@ -85,17 +87,6 @@ QListView::viewport {
     border: none;
 }
 """
-
-
-def cursor_kind(path: Path | None) -> str:
-    if not path:
-        return ""
-    suffix = path.suffix.lower()
-    if suffix == ".ani":
-        return "动"
-    if suffix == ".cur":
-        return "静"
-    return ""
 
 
 def pixmap_from_image(image, target_size: int | None = None) -> QPixmap:

@@ -23,12 +23,24 @@ import webbrowser
 import winreg
 import zipfile
 import zlib
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 import random
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from cursor_core import importer as core_importer
+from cursor_core import inf as core_inf
+from cursor_core import matching as core_matching
+from cursor_core import storage as core_storage
+from cursor_core import windows as core_windows
+from cursor_core.cursors import (
+    CURSOR_ROLES,
+    CURSOR_SCHEME_ORDER,
+    DEFAULT_CURSOR_FILES,
+    ROLE_BY_REG,
+    CursorRole,
+)
 
 try:
     import pystray
@@ -62,28 +74,9 @@ PYTHON_RUNTIME_BUNDLE = "python-pyinstaller-win-x64.zip"
 SEVENZIP_RUNTIME_BUNDLE = "7zip-win-x64.zip"
 PYTHON_RUNTIME_MARKER = APP_RUNTIME / "python" / ".bundle.sha256"
 SEVENZIP_RUNTIME_MARKER = APP_RUNTIME / "7zip" / ".bundle.sha256"
-MAX_IMPORT_FILES = 3000
-MAX_IMPORT_UNPACKED_BYTES = 512 * 1024 * 1024
-MAX_IMPORT_MEMBER_BYTES = 128 * 1024 * 1024
-CURSOR_SCHEME_ORDER = [
-    "Arrow",
-    "Help",
-    "AppStarting",
-    "Wait",
-    "Crosshair",
-    "IBeam",
-    "NWPen",
-    "No",
-    "SizeNS",
-    "SizeWE",
-    "SizeNWSE",
-    "SizeNESW",
-    "SizeAll",
-    "UpArrow",
-    "Hand",
-    "Pin",
-    "Person",
-]
+MAX_IMPORT_FILES = core_importer.MAX_IMPORT_FILES
+MAX_IMPORT_UNPACKED_BYTES = core_importer.MAX_IMPORT_UNPACKED_BYTES
+MAX_IMPORT_MEMBER_BYTES = core_importer.MAX_IMPORT_MEMBER_BYTES
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RESOURCE_URL = "https://yuanyue1234.github.io/MousePointer/resources/"
 APP_NAME = "鼠标指针配置管理器"
@@ -105,57 +98,6 @@ CURSOR_FILE_ASSOCIATION_KEY = "cursor_file_association_enabled"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
 _STARTUP_TIMING: dict[str, float] = {}
-
-
-@dataclass(frozen=True)
-class CursorRole:
-    label: str
-    reg_name: str
-    file_stem: str
-    hotspot_ratio: tuple[float, float]
-    tip: str
-
-
-CURSOR_ROLES: list[CursorRole] = [
-    CursorRole("正常选择", "Arrow", "arrow", (0.02, 0.02), "普通箭头"),
-    CursorRole("帮助选择", "Help", "help", (0.02, 0.02), "帮助提示"),
-    CursorRole("后台运行", "AppStarting", "app_starting", (0.02, 0.02), "后台运行"),
-    CursorRole("忙", "Wait", "wait", (0.50, 0.50), "系统忙碌"),
-    CursorRole("精确选择", "Crosshair", "crosshair", (0.50, 0.50), "准星"),
-    CursorRole("文本选择", "IBeam", "ibeam", (0.50, 0.50), "文本输入"),
-    CursorRole("手写", "NWPen", "nw_pen", (0.05, 0.95), "手写笔"),
-    CursorRole("不可用", "No", "no", (0.50, 0.50), "禁止"),
-    CursorRole("垂直调整大小", "SizeNS", "size_ns", (0.50, 0.50), "上下拖动"),
-    CursorRole("水平调整大小", "SizeWE", "size_we", (0.50, 0.50), "左右拖动"),
-    CursorRole("沿对角线调整大小 1", "SizeNWSE", "size_nwse", (0.50, 0.50), "左上右下"),
-    CursorRole("沿对角线调整大小 2", "SizeNESW", "size_nesw", (0.50, 0.50), "右上左下"),
-    CursorRole("移动", "SizeAll", "size_all", (0.50, 0.50), "四向移动"),
-    CursorRole("候选", "UpArrow", "up_arrow", (0.50, 0.02), "候选选择"),
-    CursorRole("链接选择", "Hand", "hand", (0.25, 0.02), "链接"),
-    CursorRole("位置选择", "Pin", "pin", (0.50, 0.50), "位置"),
-    CursorRole("个人选择", "Person", "person", (0.50, 0.50), "个人"),
-]
-
-ROLE_BY_REG = {role.reg_name: role for role in CURSOR_ROLES}
-DEFAULT_CURSOR_FILES = {
-    "Arrow": "aero_arrow.cur",
-    "Help": "aero_helpsel.cur",
-    "AppStarting": "aero_working.ani",
-    "Wait": "aero_busy.ani",
-    "Crosshair": "cross_r.cur",
-    "IBeam": "beam_r.cur",
-    "NWPen": "aero_pen.cur",
-    "No": "aero_unavail.cur",
-    "SizeNS": "aero_ns.cur",
-    "SizeWE": "aero_ew.cur",
-    "SizeNWSE": "aero_nwse.cur",
-    "SizeNESW": "aero_nesw.cur",
-    "SizeAll": "aero_move.cur",
-    "UpArrow": "aero_up.cur",
-    "Hand": "aero_link.cur",
-    "Person": "aero_person.cur",
-    "Pin": "aero_pin.cur",
-}
 DEFAULT_SCHEME_NAMES = ["01方案", "02方案"]
 DEFAULT_ARCHIVE_KEYWORDS = ["小垚", "鼠鼠"]
 RANDOM_SCHEME_VALUE = "__random__"
@@ -2888,6 +2830,206 @@ def scheme_is_resource_only(theme: str) -> bool:
     _scheme_dir, data = scheme_manifest_data(theme)
     files = data.get("files", {}) if isinstance(data, dict) else {}
     return bool(data.get("resource_only")) or not bool(files)
+
+
+def _sync_storage_core() -> None:
+    core_storage.configure_paths(
+        app_data=APP_DATA,
+        settings_file=SETTINGS_FILE,
+        default_storage_root=DEFAULT_STORAGE_ROOT,
+        default_output_root=DEFAULT_OUTPUT_ROOT,
+    )
+
+
+def _sync_windows_core() -> None:
+    core_windows.configure(
+        app_data=APP_DATA,
+        cursor_backup_file=CURSOR_BACKUP_FILE,
+        update_setting_func=update_setting,
+        log_error_func=log_error,
+        load_settings_func=load_settings,
+        save_settings_func=save_settings,
+        preview_cursor_command_func=preview_cursor_command,
+    )
+
+
+def path_is_safe_relative(name: str) -> bool:
+    return core_importer.path_is_safe_relative(name)
+
+
+def safe_extract_zip(zip_path: Path, target: Path, *, cancel_event=None, progress=None, enforce_import_limits: bool = True) -> None:
+    core_importer.safe_extract_zip(zip_path, target, cancel_event=cancel_event, progress=progress, enforce_import_limits=enforce_import_limits)
+
+
+def write_json_atomic(path: Path, data: dict) -> None:
+    core_storage.write_json_atomic(path, data)
+
+
+def replace_directory(staging: Path, target: Path) -> None:
+    core_storage.replace_directory(staging, target)
+
+
+def read_json_dict(path: Path) -> dict:
+    return core_storage.read_json_dict(path)
+
+
+def load_settings() -> dict[str, str]:
+    _sync_storage_core()
+    return core_storage.load_settings(log_error=log_error)
+
+
+def save_settings(data: dict[str, str]) -> None:
+    _sync_storage_core()
+    core_storage.save_settings(data)
+
+
+def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
+    return core_matching.map_files_to_roles(files)
+
+
+def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict[str, Path]:
+    return core_inf.parse_inf_mapping(root, use_filename_fallback=use_filename_fallback)
+
+
+def validate_archive_members(members: list[tuple[str, int, bool]]) -> None:
+    core_importer.validate_archive_members(members)
+
+
+def scan_7z_archive(source: Path) -> list[tuple[str, int, bool]]:
+    return core_importer.scan_7z_archive(source)
+
+
+def scan_archive_with_7zip(source: Path, executable: Path) -> list[tuple[str, int, bool]]:
+    return core_importer.scan_archive_with_7zip(source, executable)
+
+
+def run_archive_tool(command: list[str]) -> subprocess.CompletedProcess:
+    return core_importer.run_archive_tool(command)
+
+
+def extract_rar_with_7zip(source: Path, target: Path, executable: Path) -> None:
+    core_importer.extract_rar_with_7zip(source, target, executable)
+
+
+def extract_rar_with_winrar(source: Path, target: Path, executable: Path) -> None:
+    core_importer.extract_rar_with_winrar(source, target, executable)
+
+
+def classify_rar_error(messages: list[str]) -> str:
+    return core_importer.classify_rar_error(messages)
+
+
+def extract_import_package(source: Path, *, progress=None, cancel_event=None) -> Path:
+    return core_importer.extract_import_package(
+        source,
+        work_root=WORK_ROOT,
+        sanitize_name=sanitize_name,
+        find_bundled_7zip=find_bundled_7zip,
+        find_winrar=find_winrar,
+        extract_pyinstaller_assets=extract_pyinstaller_assets,
+        is_frozen=IS_FROZEN,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+
+
+def default_cursor_path(role_or_reg) -> Path | None:
+    _sync_windows_core()
+    return core_windows.default_cursor_path(role_or_reg)
+
+
+def set_system_cursor_size(pixels: int) -> None:
+    _sync_windows_core()
+    core_windows.set_system_cursor_size(pixels)
+
+
+def broadcast_cursor_change(timeout_ms: int = 120) -> None:
+    _sync_windows_core()
+    core_windows.broadcast_cursor_change(timeout_ms)
+
+
+def broadcast_cursor_change_for_area(area: str, timeout_ms: int = 120) -> None:
+    _sync_windows_core()
+    core_windows.broadcast_cursor_change_for_area(area, timeout_ms)
+
+
+def default_cursor_scheme_files() -> dict[str, str]:
+    _sync_windows_core()
+    return core_windows.default_cursor_scheme_files()
+
+
+def current_cursor_scheme_data() -> dict:
+    _sync_windows_core()
+    return core_windows.current_cursor_scheme_data()
+
+
+def backup_current_cursor_scheme() -> None:
+    _sync_windows_core()
+    core_windows.backup_current_cursor_scheme()
+
+
+def restore_cursor_backup() -> None:
+    _sync_windows_core()
+    core_windows.restore_cursor_backup()
+
+
+def get_current_cursor_size() -> int:
+    _sync_windows_core()
+    return core_windows.get_current_cursor_size()
+
+
+def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: bool = True, cursor_size_pixels: int | None = None) -> None:
+    _sync_windows_core()
+    core_windows.apply_cursor_scheme(theme_name, cursor_files, backup=backup, cursor_size_pixels=cursor_size_pixels)
+
+
+def refresh_mouse_parameters() -> None:
+    _sync_windows_core()
+    core_windows.refresh_mouse_parameters()
+
+
+def MAKEINTRESOURCE(word: int) -> ctypes.c_void_p:
+    return core_windows.MAKEINTRESOURCE(word)
+
+
+def reset_to_default_cursor_scheme() -> None:
+    _sync_windows_core()
+    core_windows.reset_to_default_cursor_scheme()
+
+
+def apply_refreshed_cursor_scheme(theme_name: str, cursor_files: dict[str, str], cursor_size_pixels: int | None = None) -> None:
+    _sync_windows_core()
+    core_windows.apply_refreshed_cursor_scheme(theme_name, cursor_files, cursor_size_pixels)
+
+
+def register_cursor_file_associations(exe_path: Path | None = None) -> None:
+    _sync_windows_core()
+    core_windows.register_cursor_file_associations(exe_path)
+
+
+def unregister_cursor_file_associations() -> None:
+    _sync_windows_core()
+    core_windows.unregister_cursor_file_associations()
+
+
+def apply_cursor_file_association_setting(enabled: bool, exe_path: Path | None = None) -> None:
+    _sync_windows_core()
+    core_windows.apply_cursor_file_association_setting(enabled, exe_path)
+
+
+def scheme_manifest(theme: str) -> tuple[Path, dict[str, str]]:
+    _sync_storage_core()
+    return core_storage.scheme_manifest(theme, SCHEME_LIBRARY, ROLE_BY_REG)
+
+
+def scheme_manifest_data(theme: str) -> tuple[Path, dict]:
+    _sync_storage_core()
+    return core_storage.scheme_manifest_data(theme, SCHEME_LIBRARY, ROLE_BY_REG)
+
+
+def scheme_is_resource_only(theme: str) -> bool:
+    _sync_storage_core()
+    return core_storage.scheme_is_resource_only(theme, SCHEME_LIBRARY, ROLE_BY_REG)
 
 
 

@@ -8,6 +8,9 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from cursor_core.inf import parse_inf_mapping as core_parse_inf_mapping
+from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
+
 DEPENDENCY_SKIP_REASON = ""
 try:
     import main as backend
@@ -20,6 +23,61 @@ except ModuleNotFoundError as exc:
         raise
     DEPENDENCY_SKIP_REASON = f"应用 UI 依赖未安装：{exc.name}"
     cursor_kind_badge = cursor_kind_summary = cursor_kind_summary_text = light_cursor_kind = file_cache_key = None
+
+
+class CursorCorePureTests(unittest.TestCase):
+    def test_core_matching_covers_ambiguous_english_and_chinese_roles(self) -> None:
+        cases = {
+            "hand.cur": "Hand",
+            "link.cur": "Hand",
+            "pointer_hand.cur": "Hand",
+            "pen.cur": "NWPen",
+            "手写.cur": "NWPen",
+            "cross.cur": "Crosshair",
+            "精确选择.cur": "Crosshair",
+            "pin.cur": "Pin",
+            "位置选择.cur": "Pin",
+            "person.cur": "Person",
+            "个人选择.cur": "Person",
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                mapping = core_map_files_to_roles([Path(name)])
+                self.assertEqual(mapping.get(expected), Path(name))
+
+    def test_core_inf_mapping_uses_strings_and_scheme_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cursor_dir = root / "Cursors"
+            cursor_dir.mkdir()
+            names = [
+                "arrow.cur", "help.cur", "work.ani", "wait.ani", "cross.cur", "beam.cur",
+                "pen.cur", "no.cur", "ns.cur", "we.cur", "nwse.cur", "nesw.cur",
+                "all.cur", "up.cur", "hand.cur", "pin.cur", "person.cur",
+            ]
+            for name in names:
+                (cursor_dir / name).write_bytes(b"")
+            scheme_value = ",".join(f"%10%\\Cursors\\{name}" for name in names)
+            (root / "theme.inf").write_text(
+                f"""
+[Strings]
+SchemeName = "My Scheme"
+
+[DefaultInstall]
+AddReg = Scheme.Reg
+
+[Scheme.Reg]
+HKCU,"Control Panel\\Cursors\\Schemes","%SchemeName%",,"{scheme_value}"
+""",
+                encoding="utf-8",
+            )
+
+            mapping = core_parse_inf_mapping(root, use_filename_fallback=False)
+            self.assertEqual(mapping["Arrow"].name, "arrow.cur")
+            self.assertEqual(mapping["NWPen"].name, "pen.cur")
+            self.assertEqual(mapping["Hand"].name, "hand.cur")
+            self.assertEqual(mapping["Pin"].name, "pin.cur")
+            self.assertEqual(mapping["Person"].name, "person.cur")
 
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
