@@ -79,4 +79,20 @@
 
 ### Git
 
+- Windows duplicate cleanup commit: `bf6e225` (`refactor: remove duplicated windows logic`).
+
+## 2026-07-07 - Storage Sync Fix
+
+### Completed
+
+- Updated the `main.py` storage sync bridge so `cursor_core.storage` follows the currently configured storage root instead of always using the default root.
+
+### Validation
+
+- `python -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core tests`: passed.
+- `python -m unittest tests.test_cursor_metadata`: `OK`, 14 tests run, 12 skipped, 2 pure core tests passed.
+- Direct probe confirmed `cursor_core.storage.SCHEME_LIBRARY == main.SCHEME_LIBRARY` after `main.apply_storage_root(...)`.
+
+### Git
+
 - Commit: pending.

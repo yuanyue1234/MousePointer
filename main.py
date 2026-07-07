@@ -220,7 +220,7 @@ def _sync_storage_core() -> None:
     core_storage.configure_paths(
         app_data=APP_DATA,
         settings_file=SETTINGS_FILE,
-        default_storage_root=DEFAULT_STORAGE_ROOT,
+        default_storage_root=SCHEME_LIBRARY.parent,
         default_output_root=DEFAULT_OUTPUT_ROOT,
     )
 
