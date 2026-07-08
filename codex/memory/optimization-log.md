@@ -325,3 +325,40 @@
 ### Git
 
 - UI helper extraction commit: `1c15e78` (`refactor: extract ui helper modules`).
+
+## 2026-07-08 - Migration Closeout And Package Build
+
+### Completed
+
+- Restored compatibility exports from `fluent_ui.py` for `cursor_kind_badge`, `cursor_kind_summary`, `cursor_kind_summary_text`, and `resource_filter_reason` imports used by tests and older callers.
+- Made `ui_pages.scheme_page.SchemePage` support the legacy `SchemePage(backend)` constructor by defaulting its helper callbacks to extracted modules.
+- Fixed a missing `QHBoxLayout` import in `ui_pages.scheme_widgets` after moving shared widgets out of `fluent_ui.py`.
+- Built the one-file portable package with `scripts/build_portable.ps1 -PackageMode OneFile`.
+- Verified the packaged runtime with `release-assets/鼠标指针配置生成器_绿色程序.exe --runtime-check`.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: passed, 18 tests run.
+- Offscreen import sanity passed:
+  - `import main, fluent_ui`
+  - `from fluent_ui import SchemePage, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason`
+- Package build passed:
+  - `dist/鼠标指针配置生成器_绿色程序.exe`
+  - `release-assets/鼠标指针配置生成器_绿色程序.exe`
+  - Size: 92,017,692 bytes.
+  - SHA256: `97AC10412F6E0D2DD3BD899927BB152C6DCBD0C5AAB0B8F696D7C0650BCF8545`.
+- Runtime check passed with exit code 0:
+  - `python_with_pyinstaller=OK`
+  - `7zip=OK`
+  - `runtime_write=OK`
+
+### Pending
+
+- Manual UI and system verification on real Win10 x64 and Win11 x64 machines.
+- Manual checks for app launch, tray/background behavior, auto-start, cursor apply/restore, cursor size, file association, and archive import paths.
+- Review PyInstaller warnings again only if packaged launch or import workflows fail; current warnings are mostly cross-platform or optional module hints.
+
+### Git
+
+- Compatibility closeout commit: `c1649d6` (`fix: restore extracted ui compatibility`).

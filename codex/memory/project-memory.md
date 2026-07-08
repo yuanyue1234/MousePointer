@@ -4,7 +4,7 @@
 
 - Product path remains the Python desktop application.
 - `main.py` is still the compatibility entrypoint for CLI, background, tray, packaging, and system integration.
-- `fluent_ui.py` remains the active PySide6/qfluentwidgets UI surface, but it now imports extracted page modules where available.
+- `fluent_ui.py` remains the active PySide6/qfluentwidgets shell for the main window, tray/background command bridge, and app startup.
 - `ui_pages/` holds extracted qfluentwidgets page classes and small shared UI helpers.
 - `cursor_core/` is now the business-core package for reusable logic that should survive a future WPF/WinUI shell.
 
@@ -37,6 +37,8 @@
 
 - Do not change `%APPDATA%\MouseCursorThemeBuilder` or existing `scheme.json` shape in this phase.
 - Keep `main.py` function names available because UI pages and tests still import the backend module directly.
+- Keep the small compatibility exports in `fluent_ui.py` (`SchemePage`, cursor kind summary helpers, and `resource_filter_reason`) because current tests and older imports still use them.
+- `ui_pages.scheme_page.SchemePage` can still be constructed as `SchemePage(backend)`; optional helper callbacks default to the extracted UI helper modules.
 - Keep UI layout and visual behavior unchanged during core extraction.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
@@ -44,6 +46,10 @@
 ## Known Gaps
 
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
-- `main.py` is now largely a compatibility bridge for extracted core behavior; remaining cleanup should wait for packaged app verification.
-- Several UI pages still live in `fluent_ui.py`; continue extracting them in small, verifiable chunks.
+- `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
+- UI pages have been extracted from `fluent_ui.py`; further UI work should focus on behavior-preserving smoke tests before any visual redesign.
+- Latest packaged one-file artifact verified on 2026-07-08:
+  - `dist/鼠标指针配置生成器_绿色程序.exe`
+  - `release-assets/鼠标指针配置生成器_绿色程序.exe`
+  - SHA256: `97AC10412F6E0D2DD3BD899927BB152C6DCBD0C5AAB0B8F696D7C0650BCF8545`
 - WPF/WinUI remains a future shell experiment, not part of this phase.
