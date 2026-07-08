@@ -43,6 +43,8 @@ from ui_pages.scheme_widgets import (
     CursorPreview,
     CursorPreviewWindow,
     DropArea,
+    cursor_kind_badge,
+    cursor_kind_summary,
     cursor_kind_summary_text,
     style_summary_chip,
 )

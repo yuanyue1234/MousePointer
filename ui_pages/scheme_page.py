@@ -40,6 +40,16 @@ from qfluentwidgets import (
 from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS
 
 from .common import TaskSignal
+from .i18n import set_translated_text as default_set_translated_text
+from .i18n import tr_text as default_tr_text
+from .i18n import ui_english_enabled as default_ui_english_enabled
+from .io_helpers import existing_directory as default_existing_directory
+from .io_helpers import open_file_name as default_open_file_name
+from .io_helpers import open_file_names as default_open_file_names
+from .io_helpers import open_path_no_console as default_open_path
+from .io_helpers import open_url_no_console as default_open_url
+from .io_helpers import resource_filter_reason as default_resource_filter_reason
+from .io_helpers import save_file_name as default_save_file_name
 from .scheme_widgets import (
     CursorRow,
     DropArea,
@@ -53,19 +63,34 @@ from .scheme_widgets import (
 )
 
 class SchemePage(QWidget):
-    def __init__(self, backend, parent=None, *, open_path, open_url, open_file_name, open_file_names, existing_directory, save_file_name, resource_filter_reason, ui_english_enabled, tr_text, set_translated_text):
+    def __init__(
+        self,
+        backend,
+        parent=None,
+        *,
+        open_path=None,
+        open_url=None,
+        open_file_name=None,
+        open_file_names=None,
+        existing_directory=None,
+        save_file_name=None,
+        resource_filter_reason=None,
+        ui_english_enabled=None,
+        tr_text=None,
+        set_translated_text=None,
+    ):
         super().__init__(parent)
         self.backend = backend
-        self.open_path = open_path
-        self.open_url = open_url
-        self.open_file_name = open_file_name
-        self.open_file_names = open_file_names
-        self.existing_directory = existing_directory
-        self.save_file_name = save_file_name
-        self.resource_filter_reason = resource_filter_reason
-        self.ui_english_enabled = ui_english_enabled
-        self.tr_text = tr_text
-        self.set_translated_text = set_translated_text
+        self.open_path = open_path or default_open_path
+        self.open_url = open_url or default_open_url
+        self.open_file_name = open_file_name or default_open_file_name
+        self.open_file_names = open_file_names or default_open_file_names
+        self.existing_directory = existing_directory or default_existing_directory
+        self.save_file_name = save_file_name or default_save_file_name
+        self.resource_filter_reason = resource_filter_reason or default_resource_filter_reason
+        self.ui_english_enabled = ui_english_enabled or default_ui_english_enabled
+        self.tr_text = tr_text or default_tr_text
+        self.set_translated_text = set_translated_text or default_set_translated_text
         self.rows: dict[str, CursorRow] = {}
         self.selected: dict[str, Path] = {}
         self.hotspots: dict[str, tuple[float, float]] = {}
@@ -1554,5 +1579,4 @@ class SchemePage(QWidget):
     def showError(self, title: str, exc):
         self.backend.log_error(title, exc)
         InfoBar.error(title=title, content=str(exc), orient=Qt.Horizontal, isClosable=True, position=InfoBarPosition.TOP_RIGHT, duration=5500, parent=self.window())
-
 
