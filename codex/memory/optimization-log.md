@@ -333,6 +333,7 @@
 - Restored compatibility exports from `fluent_ui.py` for `cursor_kind_badge`, `cursor_kind_summary`, `cursor_kind_summary_text`, and `resource_filter_reason` imports used by tests and older callers.
 - Made `ui_pages.scheme_page.SchemePage` support the legacy `SchemePage(backend)` constructor by defaulting its helper callbacks to extracted modules.
 - Fixed a missing `QHBoxLayout` import in `ui_pages.scheme_widgets` after moving shared widgets out of `fluent_ui.py`.
+- Fixed the package checksum metadata so `SHA256SUMS.txt` uses the real release exe name and writes UTF-8 instead of replacing Chinese characters with `?`.
 - Built the one-file portable package with `scripts/build_portable.ps1 -PackageMode OneFile`.
 - Verified the packaged runtime with `release-assets/鼠标指针配置生成器_绿色程序.exe --runtime-check`.
 
@@ -346,8 +347,9 @@
 - Package build passed:
   - `dist/鼠标指针配置生成器_绿色程序.exe`
   - `release-assets/鼠标指针配置生成器_绿色程序.exe`
-  - Size: 92,017,692 bytes.
-  - SHA256: `97AC10412F6E0D2DD3BD899927BB152C6DCBD0C5AAB0B8F696D7C0650BCF8545`.
+  - Size: 92,016,987 bytes.
+  - SHA256: `CF2CD020041344A0149FBE9DF5E39B3DE1953EC0C49D832151BDE7DD34E52D6B`.
+  - `release-assets/SHA256SUMS.txt` contains the matching Chinese exe name.
 - Runtime check passed with exit code 0:
   - `python_with_pyinstaller=OK`
   - `7zip=OK`

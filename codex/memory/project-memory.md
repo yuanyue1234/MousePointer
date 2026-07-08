@@ -51,5 +51,5 @@
 - Latest packaged one-file artifact verified on 2026-07-08:
   - `dist/鼠标指针配置生成器_绿色程序.exe`
   - `release-assets/鼠标指针配置生成器_绿色程序.exe`
-  - SHA256: `97AC10412F6E0D2DD3BD899927BB152C6DCBD0C5AAB0B8F696D7C0650BCF8545`
+  - SHA256: `CF2CD020041344A0149FBE9DF5E39B3DE1953EC0C49D832151BDE7DD34E52D6B`
 - WPF/WinUI remains a future shell experiment, not part of this phase.

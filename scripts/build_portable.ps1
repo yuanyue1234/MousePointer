@@ -125,14 +125,15 @@ $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseExe
 $results += [PSCustomObject]@{
     Kind = "onefile"
     Path = $releaseExe
-    ReleaseName = "MousePointer_Portable.exe"
+    ReleaseName = $exeFile
     SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
     SHA256 = $hash.Hash
 }
 
-$results | ForEach-Object {
+$sumLines = $results | ForEach-Object {
     $name = $_.ReleaseName
     "{0}  {1}" -f $_.SHA256, $name
-} | Set-Content -LiteralPath $sumFile -Encoding ASCII
+}
+[System.IO.File]::WriteAllLines($sumFile, [string[]]$sumLines, [System.Text.UTF8Encoding]::new($false))
 
 $results
