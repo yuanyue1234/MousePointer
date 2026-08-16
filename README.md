@@ -95,15 +95,19 @@
 ## 打包
 
 ```powershell
-.\scripts\build_portable.ps1 -PackageMode OneFile
+.\scripts\build_portable.ps1 -PackageMode Both
 ```
 
 输出位置：
 
 ```text
 release-assets\鼠标指针配置生成器_绿色程序.exe
+release-assets\鼠标指针配置生成器_绿色程序_快速启动版\
+release-assets\鼠标指针配置生成器_绿色程序_快速启动版.zip
 release-assets\SHA256SUMS.txt
 ```
+
+日常使用优先选择快速启动版；单文件版更便于临时传输，但首次启动需要先解压运行时。
 
 ## 参考
 

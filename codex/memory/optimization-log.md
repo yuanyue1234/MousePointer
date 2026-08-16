@@ -432,3 +432,48 @@
 ### Git
 
 - Behavior fix commit: `4ed4cf3` (`fix: restore cursor previews and editable resource schemes`).
+
+## 2026-08-17 - Version 2.2 Startup And Workflow Optimization
+
+### Completed
+
+- Removed the once-per-second Task Scheduler query from the GUI switching loop and added signature-based schedule caching for GUI, background, and tray processes.
+- Changed close behavior to exit completely when no automatic rule exists; added an explicit “关闭后驻留托盘” setting.
+- Deferred switch/settings page construction and system tray creation until after the first window paint.
+- Removed the duplicate show/restore pass during startup.
+- Limited resource cards to six previews and rendered previews in batches of four.
+- Cached ANI preview pixmaps and stopped rebuilding animation frames on every resize.
+- Fixed the live preview pane at 360px.
+- Replaced four simultaneously expanded switch cards with one five-mode selector and one active configuration panel.
+- Added `OneDir`, `OneFile`, and `Both` package modes. The onedir package is the recommended fast-start build.
+- Removed unnecessary `qfluentwidgets.multimedia` collection, reducing the final one-file package to 77.12MB and the extracted fast-start directory to 176.36MB.
+- Bumped the application version to 2.2.0.
+
+### Validation
+
+- `compileall`: passed.
+- Unit tests: 31 passed, 0 skipped.
+- Offscreen main-window constructor: about 0.61s, +27.0MB, 325 widgets; baseline was about 1.42s, +40.3MB, 452 widgets.
+- Preview window startup: one-file 3335ms; fast-start 1804ms.
+- Full main window startup: one-file 4513ms; fast-start 2208ms.
+- Fast-start settled idle sample: 0ms CPU over 5 seconds; memory did not grow.
+- Normal close with no automatic rule: 0 remaining processes.
+- Both packages passed `--runtime-check` with Python/PyInstaller, 7-Zip, and runtime write status `OK`.
+- Windows 11 x64 packaging and launch passed. Windows 10 x64 remains a separate machine check.
+
+### Artifacts
+
+- `release-assets/鼠标指针配置生成器_绿色程序.exe`, 77.12MB.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版/`, 176.36MB extracted.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 79.27MB.
+- One-file SHA256: `89CC93C46335D9544F738A74A61FC60F56F9166344F5D716C3546DE5B1146B60`.
+- Fast-start ZIP SHA256: `B0B098362159D1DD23D0C519B55B726686DDD153BC77712D70F034D403F63299`.
+
+### Pending
+
+- Run `docs/qa-release-spec.md` system-level checks on Windows 10 x64 and a second Windows 11 machine.
+- For 3.0, prototype a C# WPF shell only if lower idle memory and sub-second warm launch become hard product requirements.
+
+### Git
+
+- Performance and UI commit: `354b76c` (`perf: speed up startup and streamline switching`).

@@ -13,8 +13,5 @@ MousePointer.WinUI/
 _build/
 PyQt-Fluent-Widgets-master/
 PyQt-Fluent-Widgets-master.zip
-release-assets/*.exe
-release-assets/MousePointer_Portable_Directory/
-release-assets/MousePointer_Portable_Directory.zip
-release-assets/SHA256SUMS.txt
+release-assets/
 runtime-bundles/

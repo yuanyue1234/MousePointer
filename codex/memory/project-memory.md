@@ -18,10 +18,11 @@
 - `cursor_core.exporter`: standard cursor INF generation and ZIP package writing shared by ZIP/EXE export flows.
 - `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, and `.cur/.ani` file association handling.
 - `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
+- `cursor_core.switching.ScheduleStateCache`: signature-based schedule cache shared by GUI, background, and tray loops to avoid repeated JSON reads.
 
 ## UI Boundaries
 
-- `ui_pages.common`: shared UI helpers and `TaskSignal` currently used by extracted pages and the remaining `fluent_ui.py` pages.
+- `ui_pages.common`: shared UI helpers, `TaskSignal`, and `DeferredPage`; switch/settings pages are created only when first opened.
 - `ui_pages.i18n`: Chinese/English UI text mapping and widget language application helpers.
 - `ui_pages.io_helpers`: path opening, file/folder dialog helpers, and UI-facing resource filter wrapper.
 - `ui_pages.popup_style`: popup/menu stylesheet and qfluentwidgets combo menu patching.
@@ -47,7 +48,11 @@
 - Resource-only imports remain excluded from automatic switching, but they are visible in the Scheme editor so users can assign extras to cursor roles and convert them into applicable schemes.
 - Scheme directory replacement supports cross-volume staging because portable builds and user storage may live on different drive letters.
 - The main navigation is compact by default and expands automatically when the window is maximized or fullscreen.
-- Keep UI layout and visual behavior unchanged during core extraction.
+- The live preview pane is fixed at 360px. Resize events only reflow role rows and do not synchronously rebuild ANI frames.
+- The switch page uses one mutually exclusive mode selector and renders only the active mode configuration.
+- Resource-library previews render in small queued batches and show at most six role samples per scheme card.
+- Closing exits completely by default when no automatic rule exists. Tray retention is an explicit setting; active automatic rules retain a background process.
+- The packaged default should be the onedir fast-start build. Keep the one-file build for transport compatibility because its bootloader extraction roughly doubles startup time.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
 
@@ -55,9 +60,8 @@
 
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
-- UI pages have been extracted from `fluent_ui.py`; further UI work should focus on behavior-preserving smoke tests before any visual redesign.
-- Latest packaged one-file artifact verified on 2026-08-16 (commit `4ed4cf3`):
-  - `dist/鼠标指针配置生成器_绿色程序.exe`
-  - `release-assets/鼠标指针配置生成器_绿色程序.exe`
-  - SHA256: `4C5F63D7805D0754740E37B09918D37756F858FCAFB881A8298812E9D1BD514E`
-- WPF/WinUI remains a future shell experiment, not part of this phase.
+- Stable idle CPU is zero, but the Python/PySide6/Qt process still has a roughly 190-210MB working-set floor. Further material memory reduction requires a new shell, not more polling tweaks.
+- Latest v2.2.0 packages verified on Windows 11 x64 from code commit `354b76c`:
+  - One-file SHA256: `89CC93C46335D9544F738A74A61FC60F56F9166344F5D716C3546DE5B1146B60`.
+  - Fast-start ZIP SHA256: `B0B098362159D1DD23D0C519B55B726686DDD153BC77712D70F034D403F63299`.
+- WPF remains the recommended 3.0 shell experiment if lower memory and native Windows startup become release requirements. Port the UI first and preserve the current storage/manifest contracts; do not rewrite the working core and UI simultaneously.

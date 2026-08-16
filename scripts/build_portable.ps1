@@ -95,7 +95,6 @@ function Invoke-PyInstaller {
         "--add-data", "$(Join-Path $root 'icon.png');.",
         "--add-data", "$(Join-Path $root $iconFinalName);.",
         "--add-data", "$runtimeBundles;runtime-bundles",
-        "--collect-all", "qfluentwidgets",
         "--exclude-module", "tkinter",
         "--exclude-module", "_tkinter",
         "--exclude-module", "tkinterdnd2"
@@ -113,7 +112,7 @@ New-Item -ItemType Directory -Force -Path $distDir, $releaseDir | Out-Null
 Clear-ManagedReleaseOutputs
 New-PackagePayload
 
-& (Join-Path $PSScriptRoot "prepare_runtime_bundles.ps1") -Python $python
+& (Join-Path $PSScriptRoot "prepare_runtime_bundles.ps1") -Python $python | Out-Host
 if ($LASTEXITCODE -ne 0) {
     throw "Runtime bundle preparation failed."
 }
@@ -168,4 +167,4 @@ $sumLines = $results | ForEach-Object {
 }
 [System.IO.File]::WriteAllLines($sumFile, [string[]]$sumLines, [System.Text.UTF8Encoding]::new($false))
 
-$results
+$results | Format-Table -AutoSize
