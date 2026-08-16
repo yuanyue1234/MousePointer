@@ -22,10 +22,11 @@ DEPENDENCY_SKIP_REASON = ""
 try:
     from PIL import Image
     import main as backend
-    from PySide6.QtWidgets import QApplication
-    from fluent_ui import MousePointerFluentWindow, SchemePage, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
+    from PySide6.QtWidgets import QApplication, QWidget
+    from fluent_ui import MousePointerFluentWindow, SchemePage, close_runtime_mode, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
+    from ui_pages.common import DeferredPage
 except ModuleNotFoundError as exc:
     if exc.name not in {"PIL", "PySide6", "qfluentwidgets"}:
         raise
@@ -209,6 +210,32 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
         )
         self.assertEqual(text, "07-07 09:30 Morning Scheme")
 
+    def test_schedule_state_cache_skips_unchanged_poll_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schedule_file = root / "schedule.json"
+            week_file = root / "week.json"
+            schedule_file.write_text('[]', encoding="utf-8")
+            week_file.write_text('{}', encoding="utf-8")
+            now = [10.0]
+            cache = core_switching.ScheduleStateCache(
+                schedule_file,
+                week_file,
+                min_check_interval=1.0,
+                clock=lambda: now[0],
+            )
+            with mock.patch.object(core_switching, "load_schedule_state", wraps=core_switching.load_schedule_state) as load:
+                self.assertEqual(cache.load(), ([], {}))
+                now[0] = 10.5
+                self.assertEqual(cache.load(), ([], {}))
+                now[0] = 11.5
+                self.assertEqual(cache.load(), ([], {}))
+                self.assertEqual(load.call_count, 1)
+                schedule_file.write_text('[{"mode":"timer"}]', encoding="utf-8")
+                now[0] = 12.6
+                self.assertEqual(cache.load()[0][0]["mode"], "timer")
+                self.assertEqual(load.call_count, 2)
+
     def test_core_cursor_kind_summary_text_counts_cur_and_ani(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -222,6 +249,24 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_deferred_page_builds_content_once(self) -> None:
+        _app = QApplication.instance() or QApplication([])
+        builds = []
+        page = DeferredPage(lambda parent: builds.append(parent) or QWidget(parent))
+        try:
+            self.assertFalse(page.isLoaded())
+            first = page.ensureLoaded()
+            self.assertIs(first, page.ensureLoaded())
+            self.assertEqual(builds, [page])
+        finally:
+            page.deleteLater()
+
+    def test_close_runtime_mode_exits_when_no_background_work_exists(self) -> None:
+        self.assertEqual(close_runtime_mode(False, False, False), "")
+        self.assertEqual(close_runtime_mode(True, False, False), "background")
+        self.assertEqual(close_runtime_mode(False, True, False), "tray")
+        self.assertEqual(close_runtime_mode(False, True, True), "background")
+
     def test_cursor_kind_badge_only_marks_cur_and_ani(self) -> None:
         self.assertEqual(cursor_kind_badge(Path("busy.ani")), "动")
         self.assertEqual(cursor_kind_badge(Path("arrow.cur")), "静")

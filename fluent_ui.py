@@ -26,6 +26,7 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
+from ui_pages.common import DeferredPage
 from ui_pages.i18n import apply_widget_language, set_translated_text, tr_text, ui_english_enabled
 from ui_pages.io_helpers import (
     existing_directory,
@@ -52,6 +53,14 @@ from ui_pages.settings_page import SettingsPage
 from ui_pages.switch_page import SwitchPage
 from ui_pages.time_pages import SchedulePage, TimerPage
 from ui_pages.week_page import WeekPage
+
+
+def close_runtime_mode(has_automation: bool, close_to_tray: bool, hide_taskbar_icon: bool) -> str:
+    if not has_automation and not close_to_tray:
+        return ""
+    if close_to_tray and not hide_taskbar_icon:
+        return "tray"
+    return "background"
 
 
 class GuiCommandBridge(QObject):
@@ -120,16 +129,8 @@ class MousePointerFluentWindow(FluentWindow):
             cursor_summary_text=cursor_kind_summary_text,
             style_summary_chip=style_summary_chip,
         )
-        self.switchPage = SwitchPage(backend, self.schemePage, self)
-        self.settingsPage = SettingsPage(
-            backend,
-            self,
-            existing_directory=existing_directory,
-            open_path=open_path_no_console,
-            open_url=open_url_no_console,
-            translate_text=tr_text,
-            english_enabled=ui_english_enabled,
-        )
+        self.switchPage = DeferredPage(self.buildSwitchPage, self)
+        self.settingsPage = DeferredPage(self.buildSettingsPage, self)
 
         self.schemePage.setObjectName("schemePage")
         self.resourcePage.setObjectName("resourcePage")
@@ -144,12 +145,35 @@ class MousePointerFluentWindow(FluentWindow):
         self.navigationInterface.setAcrylicEnabled(False)
         nav_width = 132 if self.minimumWidth() < 700 else (156 if self.minimumWidth() < 900 else 188)
         self.navigationInterface.setExpandWidth(nav_width)
-        self.createTrayIcon()
         self.applyLanguage()
+        self.scheduleStateCache = backend.ScheduleStateCache(
+            backend.SCHEDULE_FILE,
+            backend.WEEK_SCHEDULE_FILE,
+            log_error=backend.log_error,
+        )
         self.scheduleTimer = QTimer(self)
         self.scheduleTimer.timeout.connect(self.checkScheduledSwitch)
-        self.scheduleTimer.start(1000)
+        self.scheduleTimer.start(10000)
         self.startupLoaded = False
+
+    def buildSwitchPage(self, parent) -> SwitchPage:
+        page = SwitchPage(self.backend, self.schemePage, parent)
+        apply_widget_language(page, ui_english_enabled(self.backend))
+        page.refreshSchemeBoxes()
+        return page
+
+    def buildSettingsPage(self, parent) -> SettingsPage:
+        page = SettingsPage(
+            self.backend,
+            parent,
+            existing_directory=existing_directory,
+            open_path=open_path_no_console,
+            open_url=open_url_no_console,
+            translate_text=tr_text,
+            english_enabled=ui_english_enabled,
+        )
+        apply_widget_language(page, ui_english_enabled(self.backend))
+        return page
 
     def syncNavigationForWindowState(self) -> None:
         panel = self.navigationInterface.panel
@@ -185,8 +209,7 @@ class MousePointerFluentWindow(FluentWindow):
         self.startupLoaded = True
         self.backend.startup_timing_mark("startup.begin_deferred_load")
         self.schemePage.refreshSchemes()
-        self.switchPage.refreshSchemeBoxes()
-        self.settingsPage.refreshStartupStatus()
+        self.checkScheduledSwitch()
         self.backend.startup_timing_mark("startup.deferred_load_complete")
         self.backend.startup_timing_flush()
 
@@ -227,7 +250,7 @@ class MousePointerFluentWindow(FluentWindow):
         self.refreshNavigationText(english)
         self.schemePage.updateExtraBox()
         self.schemePage.updateLargePreview(self.schemePage.current_preview)
-        self.settingsPage.refreshStartupStatus()
+        self.settingsPage.callIfLoaded("refreshStartupStatus")
         self.schemePage.updateRuntimeInfo()
         self.refreshTrayMenu()
 
@@ -265,6 +288,8 @@ class MousePointerFluentWindow(FluentWindow):
         self.refreshRuntimeStatus()
 
     def createTrayIcon(self):
+        if self.trayIcon is not None:
+            return
         icon = self.windowIcon()
         self.trayIcon = QSystemTrayIcon(icon, self)
         self.refreshTrayMenu()
@@ -361,10 +386,12 @@ class MousePointerFluentWindow(FluentWindow):
         QApplication.quit()
 
     def checkScheduledSwitch(self):
-        if not (self.settingsPage.autostart.isChecked() or self.backend.auto_start_enabled()):
-            return
         try:
-            schedule_items, week_items = self.backend.load_schedule_state()
+            schedule_items, week_items = self.scheduleStateCache.load()
+            if not schedule_items and not week_items:
+                if self.scheduleTimer.interval() != 10000:
+                    self.scheduleTimer.setInterval(10000)
+                return
             now = datetime.now()
             has_fast_mode = any(item.get("mode") in {"input", "timer"} for item in schedule_items)
             target_interval = 250 if any(item.get("mode") == "input" for item in schedule_items) else 1000 if has_fast_mode else 10000
@@ -408,17 +435,23 @@ class MousePointerFluentWindow(FluentWindow):
         except Exception as exc:
             self.backend.log_error("Fluent 后台切换失败", exc)
 
+    def refreshScheduleRuntime(self) -> None:
+        self.scheduleStateCache.load(force=True)
+        self.checkScheduledSwitch()
+
     def closeEvent(self, event):
         if self.exiting:
             event.accept()
             return
         try:
-            if self.settingsPage.autostart.isChecked() or self.backend.auto_start_enabled():
-                self.backend.set_auto_start(True)
-            if self.backend.hide_taskbar_icon_enabled():
-                self.backend.start_background_process()
-            else:
+            schedule_items, week_items = self.scheduleStateCache.load(force=True)
+            has_automation = bool(schedule_items or week_items)
+            close_to_tray = self.backend.close_to_tray_enabled()
+            mode = close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
+            if mode == "tray":
                 self.backend.start_tray_process()
+            elif mode == "background":
+                self.backend.start_background_process()
             if self.trayIcon:
                 self.trayIcon.hide()
             self.exiting = True
@@ -610,15 +643,17 @@ def run_app(backend, start_hidden: bool = False) -> None:
 
     app.aboutToQuit.connect(cleanup)
     if start_hidden:
+        window.createTrayIcon()
         if window.trayIcon and not backend.hide_taskbar_icon_enabled():
             window.trayIcon.show()
             window.trayIcon.showMessage(backend.APP_NAME, "已在后台运行。", QSystemTrayIcon.Information, 1800)
     else:
         window.centerOnScreen()
         window.show()
-        window.forceWindowVisible()
+        window.raise_()
+        window.activateWindow()
         backend.startup_timing_mark("startup.first_window_visible")
         backend.startup_timing_flush()
         QTimer.singleShot(0, window.finishStartupLoad)
-        QTimer.singleShot(250, window.openFromTray)
+        QTimer.singleShot(1200, window.createTrayIcon)
     app.exec()

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import threading
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
@@ -100,6 +101,7 @@ class SchemePage(QWidget):
         self._schemeNamesCache: list[str] | None = None
         self.animationFrames: list[QPixmap] = []
         self.animationIndex = 0
+        self.animationPixmapCache: OrderedDict[tuple[str, int, int, int], list[QPixmap]] = OrderedDict()
         self.loadingScheme = False
         self.importSkipped: list[str] = []
         self.importFailed: list[str] = []
@@ -253,9 +255,8 @@ class SchemePage(QWidget):
 
         right = CardWidget()
         self.rightPane = right
-        right.setMinimumWidth(280)
-        right.setMaximumWidth(460)
-        right.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        right.setFixedWidth(360)
+        right.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(18, 18, 18, 18)
         right_layout.setSpacing(12)
@@ -379,19 +380,11 @@ class SchemePage(QWidget):
         self.updateRuntimeInfo()
         self.updateFirstRunState()
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.applyResponsiveLayout()
-
     def applyResponsiveLayout(self) -> None:
         if not hasattr(self, "rightPane") or not hasattr(self, "rowLayout"):
             return
-        narrow = self.width() < 1080
-        direction = QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight
-        if self.rootLayout.direction() != direction:
-            self.rootLayout.setDirection(direction)
-        self.rightPane.setMaximumWidth(16777215 if narrow else 460)
-        self.rightPane.setSizePolicy(QSizePolicy.Expanding if narrow else QSizePolicy.Preferred, QSizePolicy.Expanding)
+        if self.rootLayout.direction() != QBoxLayout.LeftToRight:
+            self.rootLayout.setDirection(QBoxLayout.LeftToRight)
         self.reflowRoleRows()
         if hasattr(self, "extraScroll"):
             columns = self.extraColumnCount()
@@ -832,9 +825,22 @@ class SchemePage(QWidget):
             return
         try:
             if path.suffix.lower() == ".ani":
-                frames = self.backend.ani_frame_paths(path)
-                if frames:
-                    self.animationFrames = [self.renderPreviewPixmap(frame) for frame in frames[:60]]
+                stat = path.stat()
+                cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
+                cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, cursor_size)
+                cached = self.animationPixmapCache.get(cache_key)
+                if cached is None:
+                    frames = self.backend.ani_frame_paths(path)
+                    cached = [self.renderPreviewPixmap(frame) for frame in frames[:36]]
+                    if cached:
+                        self.animationPixmapCache[cache_key] = cached
+                        self.animationPixmapCache.move_to_end(cache_key)
+                        while len(self.animationPixmapCache) > 4:
+                            self.animationPixmapCache.popitem(last=False)
+                else:
+                    self.animationPixmapCache.move_to_end(cache_key)
+                if cached:
+                    self.animationFrames = list(cached)
                     self.nextAnimationFrame()
                     self.animationTimer.start(90)
                     return
@@ -874,7 +880,7 @@ class SchemePage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.updateLargePreview(self.current_preview)
+        self.applyResponsiveLayout()
 
     def onSizeChanged(self, value: int):
         self.sizeLevel = max(1, min(15, int(value)))

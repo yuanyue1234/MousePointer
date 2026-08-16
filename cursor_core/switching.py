@@ -3,12 +3,56 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
 
 RANDOM_SCHEME_VALUE = "__random__"
+
+
+def _file_signature(path: Path) -> tuple[int, int]:
+    try:
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return 0, 0
+
+
+class ScheduleStateCache:
+    def __init__(
+        self,
+        schedule_file: Path,
+        week_schedule_file: Path,
+        *,
+        log_error: Callable[[str, BaseException], None] | None = None,
+        min_check_interval: float = 0.75,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.schedule_file = Path(schedule_file)
+        self.week_schedule_file = Path(week_schedule_file)
+        self.log_error = log_error
+        self.min_check_interval = max(0.0, float(min_check_interval))
+        self.clock = clock
+        self._checked_at = float("-inf")
+        self._signature: tuple[tuple[int, int], tuple[int, int]] | None = None
+        self._value: tuple[list[dict[str, str]], dict[str, str]] = ([], {})
+
+    def load(self, *, force: bool = False) -> tuple[list[dict[str, str]], dict[str, str]]:
+        now = self.clock()
+        if not force and self._signature is not None and now - self._checked_at < self.min_check_interval:
+            return self._value
+        self._checked_at = now
+        signature = (_file_signature(self.schedule_file), _file_signature(self.week_schedule_file))
+        if force or signature != self._signature:
+            self._value = load_schedule_state(
+                self.schedule_file,
+                self.week_schedule_file,
+                log_error=self.log_error,
+            )
+            self._signature = signature
+        return self._value
 
 
 def available_scheme_names(scheme_library: Path, scheme_order_value: Callable[[Path], float]) -> list[str]:
@@ -142,4 +186,3 @@ def load_schedule_state(
         if log_error:
             log_error("读取星期切换配置失败", exc)
     return items, week_items
-

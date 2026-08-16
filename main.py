@@ -42,6 +42,8 @@ from cursor_core.cursors import (
     CursorRole,
 )
 
+ScheduleStateCache = core_switching.ScheduleStateCache
+
 try:
     import pystray
 except Exception:
@@ -87,7 +89,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.2.0"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 PORTABLE_EXE_NAME = "鼠标指针配置生成器_绿色程序.exe"
@@ -95,6 +97,7 @@ INSTALLER_EXE_NAME = "鼠标指针配置生成器_安装程序.exe"
 PORTABLE_RELEASE_ASSET_NAME = "MousePointer_Portable.exe"
 INSTALLER_RELEASE_ASSET_NAME = "MousePointer_Installer.exe"
 CURSOR_FILE_ASSOCIATION_KEY = "cursor_file_association_enabled"
+CLOSE_TO_TRAY_KEY = "close_to_tray"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
 _STARTUP_TIMING: dict[str, float] = {}
@@ -1085,6 +1088,10 @@ def hide_taskbar_icon_enabled() -> bool:
     return setting_enabled("hide_taskbar_icon", False)
 
 
+def close_to_tray_enabled() -> bool:
+    return setting_enabled(CLOSE_TO_TRAY_KEY, False)
+
+
 def startup_command() -> list[str]:
     return background_command() if hide_taskbar_icon_enabled() else tray_command()
 
@@ -1492,6 +1499,7 @@ def run_pystray_tray() -> None:
         return
     stop_event = threading.Event()
     state = {"last_key": "", "last_timer_at": 0.0, "timer_index": 0}
+    schedule_cache = core_switching.ScheduleStateCache(SCHEDULE_FILE, WEEK_SCHEDULE_FILE, log_error=log_error)
 
     def icon_image() -> Image.Image:
         for path in (resource_path("icon终.png"), resource_path("icon.png")):
@@ -1522,8 +1530,7 @@ def run_pystray_tray() -> None:
         cleanup()
         icon.stop()
 
-    def apply_scheduled_once() -> None:
-        schedule_items, week_items = load_schedule_state()
+    def apply_scheduled_once(schedule_items, week_items) -> None:
         now = datetime.now()
         for item in schedule_items:
             if item.get("mode") == "input":
@@ -1564,8 +1571,8 @@ def run_pystray_tray() -> None:
     def schedule_loop() -> None:
         while not stop_event.is_set():
             try:
-                schedule_items, _week_items = load_schedule_state()
-                apply_scheduled_once()
+                schedule_items, week_items = schedule_cache.load()
+                apply_scheduled_once(schedule_items, week_items)
                 if any(item.get("mode") == "input" for item in schedule_items):
                     delay = 0.12
                 elif any(item.get("mode") == "timer" for item in schedule_items):
@@ -1581,7 +1588,7 @@ def run_pystray_tray() -> None:
     menu = pystray.Menu(
         pystray.MenuItem(lambda _item: tray_text("打开"), open_app, default=True),
         pystray.MenuItem(lambda _item: tray_text(f"当前配置：{configured_current_scheme()}"), None, enabled=False),
-        pystray.MenuItem(lambda _item: tray_text(f"下次切换：{next_switch_text(*load_schedule_state())}"), None, enabled=False),
+        pystray.MenuItem(lambda _item: tray_text(f"下次切换：{next_switch_text(*schedule_cache.load(force=True))}"), None, enabled=False),
         pystray.MenuItem(lambda _item: tray_text("隐藏任务栏"), hide_tray),
         pystray.MenuItem(lambda _item: tray_text("退出"), exit_app),
     )
@@ -1602,16 +1609,10 @@ def run_background() -> None:
     fast_schedule = False
     input_schedule = False
     timer_schedule = False
+    schedule_cache = core_switching.ScheduleStateCache(SCHEDULE_FILE, WEEK_SCHEDULE_FILE, log_error=log_error)
     while True:
         try:
-            items = []
-            if SCHEDULE_FILE.exists():
-                data = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
-                items = data if isinstance(data, list) else []
-            week_items = {}
-            if WEEK_SCHEDULE_FILE.exists():
-                data = json.loads(WEEK_SCHEDULE_FILE.read_text(encoding="utf-8"))
-                week_items = data if isinstance(data, dict) else {}
+            items, week_items = schedule_cache.load()
             now = datetime.now()
             input_schedule = any(item.get("mode") == "input" for item in items)
             timer_schedule = any(item.get("mode") == "timer" for item in items)

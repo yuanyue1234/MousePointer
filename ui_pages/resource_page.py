@@ -50,6 +50,9 @@ class ResourcePage(QWidget):
         self.deleted: dict[str, Path] = {}
         self.selectedName: str | None = None
         self.cardWidgets: dict[str, QWidget] = {}
+        self.previewQueue: list[tuple[int, object, Path, int, object]] = []
+        self.previewGeneration = 0
+        self.previewBatchScheduled = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -166,6 +169,10 @@ class ResourcePage(QWidget):
             QWidget().setLayout(layout)
 
     def render(self):
+        self.previewGeneration += 1
+        generation = self.previewGeneration
+        self.previewQueue = []
+        self.previewBatchScheduled = False
         old = self.container.layout()
         if old:
             while old.count():
@@ -226,6 +233,8 @@ class ResourcePage(QWidget):
             columns = 5 if self.gridMode else 9
             shown_index = 0
             for role in self.backend.CURSOR_ROLES:
+                if shown_index >= 6:
+                    break
                 file_name = files.get(role.reg_name)
                 if not file_name:
                     continue
@@ -233,9 +242,9 @@ class ResourcePage(QWidget):
                 if not path.exists():
                     continue
                 preview = self.cursor_preview_cls(46 if self.gridMode else 38)
-                preview.setPath(self.backend, path, 44 if self.gridMode else 34, role=role, showBadge=False)
                 preview.setToolTip(role.label)
                 preview_grid.addWidget(preview, shown_index // columns, shown_index % columns)
+                self.previewQueue.append((generation, preview, path, 44 if self.gridMode else 34, role))
                 shown_index += 1
             layout.addLayout(preview_grid, 1)
             card.mousePressEvent = self.resourceCardPressHandler(name)
@@ -248,6 +257,24 @@ class ResourcePage(QWidget):
         if not self.gridMode:
             self.cards.addStretch(1)
         self.updateSelectionControls()
+        self.schedulePreviewBatch()
+
+    def schedulePreviewBatch(self) -> None:
+        if self.previewBatchScheduled or not self.previewQueue:
+            return
+        self.previewBatchScheduled = True
+        QTimer.singleShot(0, self.renderPreviewBatch)
+
+    def renderPreviewBatch(self) -> None:
+        self.previewBatchScheduled = False
+        rendered = 0
+        while self.previewQueue and rendered < 4:
+            generation, preview, path, size, role = self.previewQueue.pop(0)
+            if generation != self.previewGeneration:
+                continue
+            preview.setPath(self.backend, path, size, role=role, showBadge=False)
+            rendered += 1
+        self.schedulePreviewBatch()
 
     def resourceCardPressHandler(self, name: str):
         def handler(event):

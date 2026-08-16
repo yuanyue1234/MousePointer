@@ -41,6 +41,7 @@ CN_TO_EN = {
     "自启动状态：正常": "Startup: OK",
     "任务计划受限，已使用普通自启动方式": "Task Scheduler is restricted; regular startup is being used.",
     "隐藏任务栏": "Hide tray",
+    "关闭后驻留托盘": "Keep running in tray after closing",
     "开启后开机只保留后台进程；关闭窗口也不会显示托盘图标。": "When enabled, only the background service is kept and no tray icon is shown after closing.",
     "语言：英文": "Language: English",
     "保存设置": "Save settings",
@@ -274,5 +275,4 @@ def apply_widget_language(root: QWidget, english: bool) -> None:
             original = restore_cn_text(text)
             widget.setProperty("_zh_text", original)
         widget.setText(tr_text(str(original), english))
-
 

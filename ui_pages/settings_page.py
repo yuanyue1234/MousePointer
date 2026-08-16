@@ -97,6 +97,13 @@ class SettingsPage(QWidget):
         hide_tip.setWordWrap(True)
         hide_tip.setTextColor("#64748b", "#94a3b8")
 
+        close_tray_row = QHBoxLayout()
+        close_tray_row.addWidget(StrongBodyLabel("关闭后驻留托盘"))
+        self.closeToTray = SwitchButton()
+        self.closeToTray.setChecked(self.backend.close_to_tray_enabled())
+        close_tray_row.addWidget(self.closeToTray)
+        close_tray_row.addStretch(1)
+
         assoc_row = QHBoxLayout()
         assoc_row.addWidget(StrongBodyLabel("关联 .cur / .ani 打开方式"))
         self.fileAssociation = SwitchButton()
@@ -117,6 +124,7 @@ class SettingsPage(QWidget):
         switch_layout.addWidget(self.autostartStatus)
         switch_layout.addLayout(hide_row)
         switch_layout.addWidget(hide_tip)
+        switch_layout.addLayout(close_tray_row)
         switch_layout.addLayout(assoc_row)
         switch_layout.addWidget(assoc_tip)
         switch_layout.addLayout(english_row)
@@ -205,6 +213,7 @@ class SettingsPage(QWidget):
             data = self.backend.load_settings()
             data["storage_root"] = str(Path(self.storage.text()).resolve())
             data["hide_taskbar_icon"] = "1" if self.hideTaskbarIcon.isChecked() else "0"
+            data[self.backend.CLOSE_TO_TRAY_KEY] = "1" if self.closeToTray.isChecked() else "0"
             data["english_enabled"] = "true" if self.englishSwitch.isChecked() else "false"
             data[self.backend.CURSOR_FILE_ASSOCIATION_KEY] = "1" if self.fileAssociation.isChecked() else "0"
             data.pop("close_tip_enabled", None)

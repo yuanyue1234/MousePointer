@@ -1,6 +1,6 @@
 param(
-    [ValidateSet("OneFile")]
-    [string]$PackageMode = "OneFile"
+    [ValidateSet("OneFile", "OneDir", "Both")]
+    [string]$PackageMode = "Both"
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,6 +16,8 @@ $venvPython = Join-Path $root ".venv\Scripts\python.exe"
 $python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { "python" }
 $exeName = Join-Chars @(0x9F20, 0x6807, 0x6307, 0x9488, 0x914D, 0x7F6E, 0x751F, 0x6210, 0x5668, 0x005F, 0x7EFF, 0x8272, 0x7A0B, 0x5E8F)
 $exeFile = "$exeName.exe"
+$fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A8, 0x7248))
+$fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
 $releaseDir = Join-Path $root "release-assets"
 $sumFile = Join-Path $releaseDir "SHA256SUMS.txt"
@@ -62,6 +64,8 @@ function Clear-ManagedReleaseOutputs {
     Remove-InWorkspace (Join-Path $distDir $exeFile)
     Remove-InWorkspace (Join-Path $distDir $exeName)
     Remove-InWorkspace (Join-Path $releaseDir $exeFile)
+    Remove-InWorkspace (Join-Path $releaseDir $fastFolderName)
+    Remove-InWorkspace (Join-Path $releaseDir $fastZipFile)
     Remove-InWorkspace $sumFile
     Remove-InWorkspace (Join-Path $distDir "_build")
     Remove-InWorkspace (Join-Path $distDir "错误记录.txt")
@@ -70,8 +74,13 @@ function Clear-ManagedReleaseOutputs {
 }
 
 function Invoke-PyInstaller {
-    $work = Join-Path $root "build\pyinstaller_onefile"
-    $spec = Join-Path $root "build\spec_onefile"
+    param(
+        [ValidateSet("OneFile", "OneDir")]
+        [string]$Mode
+    )
+    $suffix = if ($Mode -eq "OneFile") { "onefile" } else { "onedir" }
+    $work = Join-Path $root "build\pyinstaller_$suffix"
+    $spec = Join-Path $root "build\spec_$suffix"
     $args = @(
         "-m", "PyInstaller",
         "--noconsole",
@@ -89,9 +98,9 @@ function Invoke-PyInstaller {
         "--collect-all", "qfluentwidgets",
         "--exclude-module", "tkinter",
         "--exclude-module", "_tkinter",
-        "--exclude-module", "tkinterdnd2",
-        "--onefile"
+        "--exclude-module", "tkinterdnd2"
     )
+    $args += if ($Mode -eq "OneFile") { "--onefile" } else { "--onedir" }
     $args += (Join-Path $root "main.py")
     & $python @args
     if ($LASTEXITCODE -ne 0) {
@@ -117,17 +126,40 @@ foreach ($bundle in @("python-pyinstaller-win-x64.zip", "7zip-win-x64.zip")) {
 
 $results = @()
 
-Invoke-PyInstaller
-$distExe = Join-Path $distDir $exeFile
-$releaseExe = Join-Path $releaseDir $exeFile
-Copy-Item -LiteralPath $distExe -Destination $releaseExe -Force
-$hash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseExe
-$results += [PSCustomObject]@{
-    Kind = "onefile"
-    Path = $releaseExe
-    ReleaseName = $exeFile
-    SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
-    SHA256 = $hash.Hash
+if ($PackageMode -in @("OneFile", "Both")) {
+    Invoke-PyInstaller -Mode "OneFile"
+    $distExe = Join-Path $distDir $exeFile
+    $releaseExe = Join-Path $releaseDir $exeFile
+    Copy-Item -LiteralPath $distExe -Destination $releaseExe -Force
+    $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseExe
+    $results += [PSCustomObject]@{
+        Kind = "onefile"
+        Path = $releaseExe
+        ReleaseName = $exeFile
+        SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
+        SHA256 = $hash.Hash
+    }
+}
+
+if ($PackageMode -in @("OneDir", "Both")) {
+    Invoke-PyInstaller -Mode "OneDir"
+    $distFastDir = Join-Path $distDir $exeName
+    $releaseFastDir = Join-Path $releaseDir $fastFolderName
+    Copy-Item -LiteralPath $distFastDir -Destination $releaseFastDir -Recurse -Force
+    $releaseFastExe = Join-Path $releaseFastDir $exeFile
+    if (-not (Test-Path -LiteralPath $releaseFastExe)) {
+        throw "Missing onedir executable: $releaseFastExe"
+    }
+    $releaseFastZip = Join-Path $releaseDir $fastZipFile
+    Compress-Archive -Path (Join-Path $releaseFastDir "*") -DestinationPath $releaseFastZip -CompressionLevel Optimal -Force
+    $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseFastZip
+    $results += [PSCustomObject]@{
+        Kind = "onedir-zip"
+        Path = $releaseFastZip
+        ReleaseName = $fastZipFile
+        SizeMB = [math]::Round((Get-Item -LiteralPath $releaseFastZip).Length / 1MB, 2)
+        SHA256 = $hash.Hash
+    }
 }
 
 $sumLines = $results | ForEach-Object {

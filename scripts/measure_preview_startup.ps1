@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("Source", "OneFile")]
+    [ValidateSet("Source", "OneFile", "OneDir")]
     [string]$Mode = "OneFile",
     [string]$CursorPath = "C:\Windows\Cursors\aero_arrow.cur",
     [int]$TimeoutSeconds = 15
@@ -31,6 +31,12 @@ if ($Mode -eq "Source") {
     $processName = [System.IO.Path]::GetFileNameWithoutExtension($file)
 } elseif ($Mode -eq "OneFile") {
     $file = Join-Path $root "release-assets\$exeFile"
+    $arguments = @("--preview-cursor", $CursorPath)
+    $working = Split-Path -Parent $file
+    $processName = $exeName
+} elseif ($Mode -eq "OneDir") {
+    $fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A8, 0x7248))
+    $file = Join-Path $root "release-assets\$fastFolderName\$exeFile"
     $arguments = @("--preview-cursor", $CursorPath)
     $working = Split-Path -Parent $file
     $processName = $exeName
