@@ -20,9 +20,10 @@ from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
 
 DEPENDENCY_SKIP_REASON = ""
 try:
+    from PIL import Image
     import main as backend
     from PySide6.QtWidgets import QApplication
-    from fluent_ui import SchemePage, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
+    from fluent_ui import MousePointerFluentWindow, SchemePage, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
 except ModuleNotFoundError as exc:
@@ -253,6 +254,76 @@ class CursorMetadataTests(unittest.TestCase):
             second = file_cache_key(path, 200)
             self.assertNotEqual(first, second)
 
+    def test_zero_alpha_windows_cursor_bitmap_is_made_visible(self) -> None:
+        image = Image.new("RGBA", (2, 2), (10, 20, 30, 0))
+        normalized = backend.normalize_cursor_bitmap_alpha(image)
+        self.assertEqual(normalized.getchannel("A").getextrema(), (255, 255))
+        self.assertEqual(normalized.getpixel((0, 0))[:3], (10, 20, 30))
+
+    def test_ani_frame_cache_isolated_for_same_named_sources(self) -> None:
+        payload = b"\x00\x00\x02\x00\x01\x00" + b"frame-data" * 3
+        chunk = b"icon" + len(payload).to_bytes(4, "little") + payload
+        if len(payload) % 2:
+            chunk += b"\x00"
+        data = b"RIFF" + (len(chunk) + 4).to_bytes(4, "little") + b"ACON" + chunk
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "one" / "arrow.ani"
+            second = root / "two" / "arrow.ani"
+            first.parent.mkdir()
+            second.parent.mkdir()
+            first.write_bytes(data)
+            second.write_bytes(data)
+            old_work_root = backend.WORK_ROOT
+            try:
+                backend.WORK_ROOT = root / "cache"
+                first_frames = backend.ani_frame_paths(first)
+                second_frames = backend.ani_frame_paths(second)
+            finally:
+                backend.WORK_ROOT = old_work_root
+            self.assertEqual(len(first_frames), 1)
+            self.assertEqual(len(second_frames), 1)
+            self.assertNotEqual(first_frames[0].parent, second_frames[0].parent)
+
+    def test_navigation_expands_only_for_maximized_or_fullscreen_window(self) -> None:
+        class Panel:
+            def __init__(self):
+                self.collapsed = True
+
+            def isCollapsed(self):
+                return self.collapsed
+
+            def collapse(self):
+                self.collapsed = True
+
+        class Navigation:
+            def __init__(self):
+                self.panel = Panel()
+
+            def expand(self, _use_animation):
+                self.panel.collapsed = False
+
+        class Window:
+            navigationInterface = Navigation()
+            maximized = False
+            fullscreen = False
+
+            def isMaximized(self):
+                return self.maximized
+
+            def isFullScreen(self):
+                return self.fullscreen
+
+        window = Window()
+        MousePointerFluentWindow.syncNavigationForWindowState(window)
+        self.assertTrue(window.navigationInterface.panel.collapsed)
+        window.maximized = True
+        MousePointerFluentWindow.syncNavigationForWindowState(window)
+        self.assertFalse(window.navigationInterface.panel.collapsed)
+        window.maximized = False
+        MousePointerFluentWindow.syncNavigationForWindowState(window)
+        self.assertTrue(window.navigationInterface.panel.collapsed)
+
     def test_inf_mapping_uses_installer_role_values(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -414,7 +485,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
         with self.assertRaises(RuntimeError):
             backend.validate_archive_members([("secret.cur", 1, True)])
 
-    def test_resource_only_schemes_are_visible_only_in_library_lists(self) -> None:
+    def test_resource_only_schemes_are_visible_in_editor_but_not_switch_lists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _app = QApplication.instance() or QApplication([])
             old_root = backend.SCHEME_LIBRARY.parent
@@ -434,6 +505,16 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             try:
                 self.assertNotIn("Resource Only", page.schemeNames())
                 self.assertIn("Resource Only", page.schemeNames(include_resource_only=True))
+                page.refreshSchemes()
+                self.assertGreaterEqual(page.schemeBox.findText("Resource Only"), 0)
+                page.schemeBox.setCurrentText("Resource Only")
+                page.loadScheme("Resource Only")
+                self.assertEqual([path.name for path in page.extraFiles], ["arrow.cur"])
+                page.applyFileToRole("Arrow", page.extraFiles[0])
+                _scheme_dir, manifest = backend.scheme_manifest_data("Resource Only")
+                self.assertEqual(manifest["files"], {"Arrow": "arrow.cur"})
+                self.assertFalse(manifest.get("resource_only", False))
+                self.assertIn("Resource Only", page.schemeNames())
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)

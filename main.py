@@ -857,7 +857,16 @@ def render_cursor_with_windows(path: Path, size: int) -> Image.Image | None:
     gdi32.DeleteDC(hdc)
     user32.ReleaseDC(None, hdc_screen)
     user32.DestroyCursor(hcursor)
-    return Image.frombuffer("RGBA", (size, size), raw, "raw", "BGRA", 0, 1)
+    image = Image.frombuffer("RGBA", (size, size), raw, "raw", "BGRA", 0, 1)
+    return normalize_cursor_bitmap_alpha(image)
+
+
+def normalize_cursor_bitmap_alpha(image: Image.Image) -> Image.Image:
+    """Keep GDI-rendered cursors visible when GetDIBits omits alpha."""
+    rgba = image.convert("RGBA")
+    if rgba.getchannel("A").getbbox() is None:
+        rgba.putalpha(255)
+    return rgba
 
 
 def startup_folder() -> Path:
@@ -1886,7 +1895,11 @@ def ani_frame_paths(path: Path) -> list[Path]:
     data = path.read_bytes()
     frames: list[Path] = []
     offset = 0
-    cache_dir = WORK_ROOT / "ani_frames" / sanitize_name(path.stem)
+    stat = path.stat()
+    source_key = hashlib.sha256(
+        f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
+    ).hexdigest()[:16]
+    cache_dir = WORK_ROOT / "ani_frames" / f"{sanitize_name(path.stem)}_{source_key}"
     cache_dir.mkdir(parents=True, exist_ok=True)
     while True:
         index = data.find(b"icon", offset)

@@ -476,7 +476,7 @@ class SchemePage(QWidget):
         self.invalidateSchemeCache()
         current = self.schemeBox.currentText()
         self.schemeBox.clear()
-        names = self.schemeNames()
+        names = self.schemeNames(include_resource_only=True)
         self.schemeBox.addItems(names)
         if current in names:
             self.schemeBox.setCurrentText(current)
@@ -521,7 +521,10 @@ class SchemePage(QWidget):
                 row.setPath(self.selected.get(reg))
             self.updateLargePreview(self.current_preview)
             self.updateExtraBox()
-            self.status.setText(f"已载入：{name}")
+            if manifest.get("resource_only") or not files:
+                self.status.setText(f"已载入待映射资源包：{name}，可将下方资源拖到鼠标状态。")
+            else:
+                self.status.setText(f"已载入：{name}")
             self.updateRuntimeInfo()
         except Exception as exc:
             self.showError("载入失败", exc)
@@ -539,7 +542,7 @@ class SchemePage(QWidget):
         return ""
 
     def updateFirstRunState(self) -> None:
-        has_scheme = bool(self.schemeNames())
+        has_scheme = bool(self.schemeNames(include_resource_only=True))
         has_selection = bool(self.selected)
         self.emptyGuide.setVisible(not has_scheme or not has_selection)
         build_reason = self.buildDisabledReason()
@@ -737,6 +740,7 @@ class SchemePage(QWidget):
             extra_names = self.copyExtraFilesToScheme(staged_scheme, staged_extras)
             self.writeManifest(theme, files, staged_scheme, extra_names)
             self.backend.replace_directory(staged_scheme, scheme_dir)
+            self.invalidateSchemeCache()
             self.selected = {reg_name: scheme_dir / file_name for reg_name, file_name in files.items() if (scheme_dir / file_name).exists()}
             self.extraFiles = [scheme_dir / name for name in extra_names if (scheme_dir / name).exists()]
             for reg_name, row in self.rows.items():
@@ -744,6 +748,7 @@ class SchemePage(QWidget):
             self.ensureSchemeInBox(theme)
             self.updateExtraBox()
             self.updateLargePreview(self.current_preview)
+            self.updateFirstRunState()
             self.status.setText("已自动保存")
         except Exception as exc:
             self.backend.log_error("Fluent 自动保存失败", exc)
@@ -948,7 +953,7 @@ class SchemePage(QWidget):
             if len(resource_only) > 6:
                 preview += f" 等 {len(resource_only)} 个"
             lines.append(f"资源包：{preview}")
-            lines.append("资源包未识别到鼠标角色映射，不能直接应用，可在资源库中作为素材使用。")
+            lines.append("资源包未识别到鼠标角色映射，已加入鼠标方案页；可将替换资源拖到对应鼠标状态后应用。")
         if self.importResourceOnly:
             notes = [item for item in self.importResourceOnly[:3]]
             if notes:
@@ -1533,7 +1538,7 @@ class SchemePage(QWidget):
     def newScheme(self):
         base = "新方案"
         index = 1
-        names = set(self.schemeNames())
+        names = set(self.schemeNames(include_resource_only=True))
         while f"{base}{index}" in names:
             index += 1
         name = f"{base}{index}"
@@ -1566,11 +1571,11 @@ class SchemePage(QWidget):
         if not name:
             return
         try:
-            names = self.schemeNames()
+            names = self.schemeNames(include_resource_only=True)
             index = names.index(name) if name in names else -1
             shutil.rmtree(self.backend.SCHEME_LIBRARY / name, ignore_errors=True)
             self.refreshSchemes()
-            names_after = self.schemeNames()
+            names_after = self.schemeNames(include_resource_only=True)
             if names_after:
                 target_index = max(0, min(index - 1, len(names_after) - 1))
                 self.schemeBox.setCurrentText(names_after[target_index])

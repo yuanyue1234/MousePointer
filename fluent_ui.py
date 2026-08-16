@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QObject, QTimer
+from PySide6.QtCore import Qt, QEvent, Signal, QObject, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -143,14 +143,30 @@ class MousePointerFluentWindow(FluentWindow):
         self.addSubInterface(self.settingsPage, FIF.SETTING, tr_text("设置", english), NavigationItemPosition.BOTTOM)
         self.navigationInterface.setAcrylicEnabled(False)
         nav_width = 132 if self.minimumWidth() < 700 else (156 if self.minimumWidth() < 900 else 188)
-        self.navigationInterface.setMinimumWidth(nav_width)
-        self.navigationInterface.setMaximumWidth(nav_width)
+        self.navigationInterface.setExpandWidth(nav_width)
         self.createTrayIcon()
         self.applyLanguage()
         self.scheduleTimer = QTimer(self)
         self.scheduleTimer.timeout.connect(self.checkScheduledSwitch)
         self.scheduleTimer.start(1000)
         self.startupLoaded = False
+
+    def syncNavigationForWindowState(self) -> None:
+        panel = self.navigationInterface.panel
+        should_expand = self.isMaximized() or self.isFullScreen()
+        if should_expand and panel.isCollapsed():
+            self.navigationInterface.expand(False)
+        elif not should_expand and not panel.isCollapsed():
+            panel.collapse()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self.syncNavigationForWindowState)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            QTimer.singleShot(0, self.syncNavigationForWindowState)
 
     def centerOnScreen(self):
         screen = QApplication.screenAt(self.cursor().pos()) or QApplication.primaryScreen()

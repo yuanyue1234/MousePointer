@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -52,9 +53,23 @@ def replace_directory(staging: Path, target: Path) -> None:
     backup = target.with_name(f".{target.name}.old")
     if backup.exists():
         shutil.rmtree(backup)
-    if target.exists():
+    had_target = target.exists()
+    if had_target:
         target.replace(backup)
-    staging.replace(target)
+    try:
+        try:
+            staging.replace(target)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+                raise
+            shutil.copytree(staging, target)
+            shutil.rmtree(staging)
+    except Exception:
+        if target.exists():
+            shutil.rmtree(target)
+        if had_target and backup.exists():
+            backup.replace(target)
+        raise
     if backup.exists():
         shutil.rmtree(backup)
 
@@ -166,4 +181,3 @@ def scheme_is_resource_only(
     _scheme_dir, data = scheme_manifest_data(theme, scheme_library, role_by_reg)
     files = data.get("files", {}) if isinstance(data, dict) else {}
     return bool(data.get("resource_only")) or not bool(files)
-
