@@ -15,6 +15,7 @@
 - `cursor_core.inf`: INF parsing and cursor mapping, including `[Strings]`, `Control Panel\Cursors`, and `Control Panel\Cursors\Schemes`.
 - `cursor_core.storage`: JSON helpers, settings access, and scheme manifest helpers.
 - `cursor_core.importer`: archive safety validation, zip extraction, RAR/7z helpers, import package extraction, and resource filtering.
+- `cursor_core.exporter`: standard cursor INF generation and ZIP package writing shared by ZIP/EXE export flows.
 - `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, and `.cur/.ani` file association handling.
 - `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
 
@@ -39,6 +40,9 @@
 - Keep `main.py` function names available because UI pages and tests still import the backend module directly.
 - Keep the small compatibility exports in `fluent_ui.py` (`SchemePage`, cursor kind summary helpers, and `resource_filter_reason`) because current tests and older imports still use them.
 - `ui_pages.scheme_page.SchemePage` can still be constructed as `SchemePage(backend)`; optional helper callbacks default to the extracted UI helper modules.
+- Imported packages no longer require INF to become applicable schemes: recognizable `.cur/.ani` or image filenames and numbered files are mapped to roles, while unmatched files remain extras.
+- INF parsing supports BOM-aware UTF-16, UTF-8/ANSI Chinese encodings, localized `[Strings.*]`, continued lines, partial filename fallback, and `CopyFiles` source renames.
+- Custom schemes can export a ZIP containing `install.inf`, assets, and extras; generated installer EXEs embed the INF and copy it beside installed cursor files.
 - Keep UI layout and visual behavior unchanged during core extraction.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
@@ -48,8 +52,8 @@
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
 - UI pages have been extracted from `fluent_ui.py`; further UI work should focus on behavior-preserving smoke tests before any visual redesign.
-- Latest packaged one-file artifact verified on 2026-07-08:
+- Latest packaged one-file artifact verified on 2026-08-16:
   - `dist/鼠标指针配置生成器_绿色程序.exe`
   - `release-assets/鼠标指针配置生成器_绿色程序.exe`
-  - SHA256: `CF2CD020041344A0149FBE9DF5E39B3DE1953EC0C49D832151BDE7DD34E52D6B`
+  - SHA256: `EEC01809CA2C4FACB014B5F58C2A2DB041A63B76EBA2CD73AD9409365149EFD9`
 - WPF/WinUI remains a future shell experiment, not part of this phase.

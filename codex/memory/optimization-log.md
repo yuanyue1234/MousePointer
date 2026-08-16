@@ -364,3 +364,36 @@
 ### Git
 
 - Compatibility closeout commit: `c1649d6` (`fix: restore extracted ui compatibility`).
+
+## 2026-08-16 - INF Recognition And Portable Scheme Export
+
+### Completed
+
+- Fixed INF decoding so ordinary ANSI/UTF-8 files are no longer incorrectly accepted as UTF-16 gibberish.
+- Added localized `[Strings.*]`, line continuation, partial fallback completion, and `CopyFiles` rename support.
+- Expanded filename/number matching to `.cur`, `.ani`, PNG/JPEG/BMP/GIF/WebP/ICO resources.
+- Changed no-INF imports from unconditional resource-only packages to applicable schemes when role names or numbering can be recognized.
+- Prevented multi-scheme imports from copying sibling-package files into each other's extras.
+- Added `cursor_core.exporter` for shared UTF-16 INF generation and ZIP creation.
+- Added a Scheme page `Export ZIP` action. ZIP packages contain `install.inf`, `assets/`, and optional `extras/`.
+- Generated installer EXEs now embed `install.inf`, copy it beside installed cursor files, and use native Windows messages instead of `tkinter`.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: passed, 25 tests run.
+- Generated INF round-trip parsing passed for UTF-16 output.
+- Generated ZIP content test passed.
+- A minimal installer EXE was built successfully and PyInstaller archive inspection confirmed `install.inf` and cursor assets were embedded.
+- Full portable application build passed.
+- Packaged `--runtime-check` passed with exit code 0; embedded Python/PyInstaller, 7-Zip, and runtime writes are OK.
+- Portable SHA256: `EEC01809CA2C4FACB014B5F58C2A2DB041A63B76EBA2CD73AD9409365149EFD9`.
+
+### Pending
+
+- Validate the user's originally failing INF file; unsupported vendor-specific directives may still require a real sample.
+- Manually test right-click INF installation and exported installer execution on Win10/Win11 because those operations modify system cursor settings.
+
+### Git
+
+- Import/export feature commit: `8b493e2` (`feat: improve cursor package import and export`).
