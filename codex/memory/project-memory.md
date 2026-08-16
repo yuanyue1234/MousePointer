@@ -43,6 +43,10 @@
 - Imported packages no longer require INF to become applicable schemes: recognizable `.cur/.ani` or image filenames and numbered files are mapped to roles, while unmatched files remain extras.
 - INF parsing supports BOM-aware UTF-16, UTF-8/ANSI Chinese encodings, localized `[Strings.*]`, continued lines, partial filename fallback, and `CopyFiles` source renames.
 - Custom schemes can export a ZIP containing `install.inf`, assets, and extras; generated installer EXEs embed the INF and copy it beside installed cursor files.
+- GDI cursor previews must normalize an all-zero alpha channel returned by `GetDIBits`; otherwise valid `.cur/.ani` files apply correctly but render as blank UI tiles.
+- Resource-only imports remain excluded from automatic switching, but they are visible in the Scheme editor so users can assign extras to cursor roles and convert them into applicable schemes.
+- Scheme directory replacement supports cross-volume staging because portable builds and user storage may live on different drive letters.
+- The main navigation is compact by default and expands automatically when the window is maximized or fullscreen.
 - Keep UI layout and visual behavior unchanged during core extraction.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
@@ -52,8 +56,8 @@
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
 - UI pages have been extracted from `fluent_ui.py`; further UI work should focus on behavior-preserving smoke tests before any visual redesign.
-- Latest packaged one-file artifact verified on 2026-08-16:
+- Latest packaged one-file artifact verified on 2026-08-16 (commit `4ed4cf3`):
   - `dist/鼠标指针配置生成器_绿色程序.exe`
   - `release-assets/鼠标指针配置生成器_绿色程序.exe`
-  - SHA256: `EEC01809CA2C4FACB014B5F58C2A2DB041A63B76EBA2CD73AD9409365149EFD9`
+  - SHA256: `4C5F63D7805D0754740E37B09918D37756F858FCAFB881A8298812E9D1BD514E`
 - WPF/WinUI remains a future shell experiment, not part of this phase.

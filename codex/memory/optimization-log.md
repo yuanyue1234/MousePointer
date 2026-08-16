@@ -397,3 +397,38 @@
 ### Git
 
 - Import/export feature commit: `8b493e2` (`feat: improve cursor package import and export`).
+
+## 2026-08-16 - ANI Preview, Editable Resource Schemes, And Navigation State
+
+### Completed
+
+- Reproduced blank previews with the real imported `萨姆的鼠标指针_2` and `流萤的鼠标指针_4` ANI files.
+- Fixed the Windows GDI preview path: `GetDIBits` returned valid RGB cursor pixels with an all-zero alpha channel, so previews were previously composited as fully transparent.
+- Isolated extracted ANI frame caches by resolved source path, file size, and modification time to prevent same-named files from different schemes sharing a cache directory.
+- Added resource-only packages to the Scheme editor dropdown while keeping them out of schedule/timer/input switching lists.
+- Made assigning an extra resource immediately save, invalidate the applicable-scheme cache, refresh action availability, and remove the `resource_only` state.
+- Added cross-volume fallback and rollback to scheme directory replacement, fixing WinError 17 when runtime staging and user storage use different drive letters.
+- Restored qfluentwidgets navigation to its 48px compact default and added maximize/fullscreen expansion with restore collapse.
+- Built the final one-file portable package from code commit `4ed4cf3`.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: passed, 28 tests run.
+- Real ANI probes passed:
+  - `萨姆的鼠标指针_2/arrow.ani`: 24 frames; repaired preview visually confirmed.
+  - `流萤的鼠标指针_4/arrow.ani`: 8 frames; alpha `(255, 255)` and non-background RGB pixels confirmed.
+- Resource-only editor test confirms the package appears in the editor, loads its extras, converts to an applicable scheme after role assignment, and remains excluded from switch lists beforehand.
+- Packaged `--runtime-check` exited with code 0: embedded Python/PyInstaller, 7-Zip, and runtime writes are all `OK`.
+- Final portable size: 92,026,276 bytes.
+- Final SHA256: `4C5F63D7805D0754740E37B09918D37756F858FCAFB881A8298812E9D1BD514E`.
+
+### Pending
+
+- Manually confirm the maximized/fullscreen navigation transition in the real desktop window; the offscreen Qt platform cannot safely restore qframelesswindow handles.
+- Manually sample additional vendor ANI formats and verify animated timing in both the Scheme page and Resource library.
+- Real Win10/Win11 cursor apply/restore remains a system-level acceptance item.
+
+### Git
+
+- Behavior fix commit: `4ed4cf3` (`fix: restore cursor previews and editable resource schemes`).
