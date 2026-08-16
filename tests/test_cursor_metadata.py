@@ -4,6 +4,7 @@ import os
 import json
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cursor_core import switching as core_switching
 from cursor_core.cursors import cursor_kind_summary_text as core_cursor_kind_summary_text
+from cursor_core.exporter import write_cursor_inf as core_write_cursor_inf
+from cursor_core.exporter import write_zip_from_directory as core_write_zip_from_directory
 from cursor_core.inf import parse_inf_mapping as core_parse_inf_mapping
 from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
 
@@ -82,6 +85,91 @@ HKCU,"Control Panel\\Cursors\\Schemes","%SchemeName%",,"{scheme_value}"
             self.assertEqual(mapping["Hand"].name, "hand.cur")
             self.assertEqual(mapping["Pin"].name, "pin.cur")
             self.assertEqual(mapping["Person"].name, "person.cur")
+
+    def test_core_inf_decodes_ansi_and_localized_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "normal.cur").write_bytes(b"")
+            text = """
+[Strings.0409]
+NormalCursor = "normal.cur"
+
+[Install]
+HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\%NormalCursor%"
+"""
+            payload = text.encode("cp1252")
+            if len(payload) % 2:
+                payload += b" "
+            (root / "theme.inf").write_bytes(payload)
+
+            mapping = core_parse_inf_mapping(root, use_filename_fallback=False)
+            self.assertEqual(mapping["Arrow"].name, "normal.cur")
+
+    def test_core_inf_fallback_fills_missing_roles_and_images(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "arrow.cur").write_bytes(b"")
+            (root / "wait.png").write_bytes(b"png")
+            (root / "theme.inf").write_text(
+                'HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"arrow.cur"',
+                encoding="utf-8",
+            )
+
+            mapping = core_parse_inf_mapping(root)
+            self.assertEqual(mapping["Arrow"].name, "arrow.cur")
+            self.assertEqual(mapping["Wait"].name, "wait.png")
+
+    def test_core_inf_resolves_copyfiles_renamed_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "source.cur").write_bytes(b"")
+            (root / "theme.inf").write_text(
+                """
+[DefaultInstall]
+CopyFiles=Scheme.Cursors
+AddReg=Scheme.Registry
+
+[Scheme.Cursors]
+installed.cur,source.cur
+
+[Scheme.Registry]
+HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
+""",
+                encoding="utf-8",
+            )
+
+            mapping = core_parse_inf_mapping(root, use_filename_fallback=False)
+            self.assertEqual(mapping["Arrow"].name, "source.cur")
+
+    def test_core_generated_inf_roundtrips_and_zip_contains_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "package"
+            assets = root / "assets"
+            assets.mkdir(parents=True)
+            (assets / "arrow.cur").write_bytes(b"arrow")
+            (assets / "wait.ani").write_bytes(b"wait")
+            files = {"Arrow": "arrow.cur", "Wait": "wait.ani"}
+            core_write_cursor_inf(root / "install.inf", "测试方案", files, 64)
+            inf_bytes = (root / "install.inf").read_bytes()
+            self.assertTrue(inf_bytes.startswith(b"\xff\xfe"))
+            self.assertNotIn(b"\r\x00\r\x00\n\x00", inf_bytes)
+
+            mapping = core_parse_inf_mapping(root, use_filename_fallback=False)
+            self.assertEqual(mapping["Arrow"].name, "arrow.cur")
+            self.assertEqual(mapping["Wait"].name, "wait.ani")
+
+            target = Path(tmp) / "scheme.zip"
+            core_write_zip_from_directory(root, target)
+            with zipfile.ZipFile(target) as archive:
+                self.assertEqual(
+                    set(archive.namelist()),
+                    {"install.inf", "assets/arrow.cur", "assets/wait.ani"},
+                )
+
+    def test_core_matching_recognizes_images_and_numeric_names(self) -> None:
+        mapping = core_map_files_to_roles([Path("normal.png"), Path("02-resource.webp")])
+        self.assertEqual(mapping["Arrow"], Path("normal.png"))
+        self.assertEqual(mapping["Help"], Path("02-resource.webp"))
 
     def test_core_switching_resolves_existing_input_scheme_only(self) -> None:
         names = ["Mouse Scheme 1", "Mouse Scheme 2"]
@@ -247,7 +335,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             self.assertIn("1MB", resource_filter_reason(png))
             self.assertEqual(resource_filter_reason(cur), "")
 
-    def test_no_inf_import_creates_resource_only_scheme(self) -> None:
+    def test_no_inf_import_uses_filename_mapping_and_keeps_unmatched_resources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _app = QApplication.instance() or QApplication([])
             old_root = backend.SCHEME_LIBRARY.parent
@@ -263,11 +351,38 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 page.beginImportBatch()
                 name = page.importRootAsScheme(package, "Loose Assets", package, duplicate_policy="copy")
                 _scheme_dir, data = backend.scheme_manifest_data(name)
-                self.assertTrue(data.get("resource_only"))
-                self.assertEqual(data.get("files"), {})
+                self.assertFalse(data.get("resource_only", False))
+                self.assertEqual(data.get("files", {}).get("Arrow"), "arrow.cur")
                 self.assertIn("extras/preview.png", data.get("extras", []))
-                self.assertIn("extras/arrow.cur", data.get("extras", []))
+                self.assertNotIn("extras/arrow.cur", data.get("extras", []))
                 self.assertTrue(any("manual.pdf" in item for item in page.importFiltered))
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_multi_scheme_import_keeps_sibling_resources_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            package = Path(tmp) / "package"
+            first = package / "First"
+            second = package / "Second"
+            first.mkdir(parents=True)
+            second.mkdir(parents=True)
+            (first / "arrow.cur").write_bytes(b"cur")
+            (first / "preview-first.png").write_bytes(b"png")
+            (second / "help.cur").write_bytes(b"cur")
+            (second / "preview-second.png").write_bytes(b"png")
+            backend.apply_storage_root(storage)
+            page = SchemePage(backend)
+            try:
+                page.beginImportBatch()
+                self.assertEqual(set(page.importPackagePath(package, notify=False)), {"First", "Second"})
+                _first_dir, first_data = backend.scheme_manifest_data("First")
+                _second_dir, second_data = backend.scheme_manifest_data("Second")
+                self.assertEqual(first_data.get("extras"), ["extras/preview-first.png"])
+                self.assertEqual(second_data.get("extras"), ["extras/preview-second.png"])
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
@@ -339,6 +454,12 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                     self.assertEqual(Path(run.call_args.args[0][0]), python)
             finally:
                 backend.IS_FROZEN = old_frozen
+
+    def test_generated_installer_embeds_inf_without_tkinter_dependency(self) -> None:
+        source = backend.installer_source("Test Scheme", {"Arrow": "arrow.cur"}, 64, "install.inf")
+        self.assertIn('INF_FILE_NAME = "install.inf"', source)
+        self.assertIn("shutil.copy2(inf_source, target_dir / INF_FILE_NAME)", source)
+        self.assertNotIn("tkinter", source)
 
 
 if __name__ == "__main__":

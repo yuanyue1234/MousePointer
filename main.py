@@ -28,6 +28,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from cursor_core import importer as core_importer
+from cursor_core import exporter as core_exporter
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
 from cursor_core import storage as core_storage
@@ -612,7 +613,12 @@ def convert_to_cursor(source: Path, output_path: Path, role: CursorRole, size: i
     write_png_cursor(image_from_path(source), output_path, role, size, hotspot_ratio)
 
 
-def installer_source(theme_name: str, files: dict[str, str], cursor_size_pixels: int | None = None) -> str:
+def installer_source(
+    theme_name: str,
+    files: dict[str, str],
+    cursor_size_pixels: int | None = None,
+    inf_file_name: str = "install.inf",
+) -> str:
     return f'''import ctypes
 import os
 import shutil
@@ -621,11 +627,11 @@ import traceback
 import winreg
 from datetime import datetime
 from pathlib import Path
-from tkinter import Tk, messagebox
 
 THEME_NAME = {json.dumps(theme_name, ensure_ascii=False)}
 CURSOR_FILES = {json.dumps(files, ensure_ascii=False, indent=4)}
 CURSOR_SIZE_PIXELS = {json.dumps(cursor_size_pixels)}
+INF_FILE_NAME = {json.dumps(inf_file_name, ensure_ascii=False)}
 
 
 def resource_path(relative):
@@ -639,6 +645,10 @@ def log_error(exc):
     log = Path(__file__).resolve().with_name("错误记录.txt")
     with log.open("a", encoding="utf-8") as handle:
         handle.write(f"\\n## {{datetime.now():%Y-%m-%d %H:%M:%S}} 安装失败\\n\\n```text\\n{{''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))}}\\n```\\n")
+
+
+def show_message(title, text, flags=0):
+    ctypes.windll.user32.MessageBoxW(0, str(text), title, flags)
 
 
 def broadcast_settings_change(area):
@@ -670,6 +680,9 @@ def apply_cursor_size(size):
 def install():
     target_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemes" / THEME_NAME
     target_dir.mkdir(parents=True, exist_ok=True)
+    inf_source = resource_path(INF_FILE_NAME)
+    if inf_source.exists():
+        shutil.copy2(inf_source, target_dir / INF_FILE_NAME)
     installed = {{}}
     for reg_name, file_name in CURSOR_FILES.items():
         src = resource_path("assets") / file_name
@@ -693,16 +706,14 @@ def install():
 
 
 def main():
-    root = Tk()
-    root.withdraw()
     try:
         target = install()
     except Exception as exc:
         log_error(exc)
-        messagebox.showerror("鼠标样式安装失败", str(exc))
+        show_message("鼠标样式安装失败", str(exc), 0x10)
         raise
     else:
-        messagebox.showinfo("鼠标样式安装完成", f"已安装：{{THEME_NAME}}\\n文件位置：{{target}}")
+        show_message("鼠标样式安装完成", f"已安装：{{THEME_NAME}}\\n文件位置：{{target}}", 0x40)
 
 
 if __name__ == "__main__":
@@ -1929,6 +1940,27 @@ def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
 
 def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict[str, Path]:
     return core_inf.parse_inf_mapping(root, use_filename_fallback=use_filename_fallback)
+
+
+def write_cursor_inf(
+    path: Path,
+    theme_name: str,
+    files: dict[str, str],
+    cursor_size_pixels: int | None = None,
+    *,
+    source_subdir: str = "assets",
+) -> Path:
+    return core_exporter.write_cursor_inf(
+        path,
+        theme_name,
+        files,
+        cursor_size_pixels,
+        source_subdir=source_subdir,
+    )
+
+
+def write_zip_from_directory(source_dir: Path, target_zip: Path) -> Path:
+    return core_exporter.write_zip_from_directory(source_dir, target_zip)
 
 
 def validate_archive_members(members: list[tuple[str, int, bool]]) -> None:

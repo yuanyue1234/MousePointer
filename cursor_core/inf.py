@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from .cursors import CURSOR_SCHEME_ORDER, ROLE_BY_REG
-from .matching import map_files_to_roles
+from .matching import MAPPABLE_CURSOR_EXTS, map_files_to_roles
 
 
 def _strip_inf_comment(line: str) -> str:
@@ -19,7 +19,17 @@ def _strip_inf_comment(line: str) -> str:
 
 def _decode_inf_text(path: Path) -> str:
     raw = path.read_bytes()
-    for encoding in ("utf-16", "utf-8-sig", "gbk", "cp936", "latin1"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    if raw.count(b"\x00") > max(2, len(raw) // 8):
+        for encoding in ("utf-16-le", "utf-16-be"):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+    for encoding in ("utf-8", "gb18030", "cp1252", "latin1"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
@@ -47,7 +57,19 @@ def _split_inf_fields(value: str) -> list[str]:
 def _parse_inf_sections(text: str) -> dict[str, list[str]]:
     sections: dict[str, list[str]] = {"": []}
     current = ""
+    logical_lines: list[str] = []
+    pending = ""
     for raw_line in text.splitlines():
+        stripped = raw_line.rstrip()
+        if stripped.endswith("\\"):
+            pending += stripped[:-1].rstrip() + " "
+            continue
+        logical_lines.append(pending + raw_line)
+        pending = ""
+    if pending:
+        logical_lines.append(pending.rstrip())
+
+    for raw_line in logical_lines:
         line = _strip_inf_comment(raw_line).strip()
         if not line:
             continue
@@ -61,13 +83,19 @@ def _parse_inf_sections(text: str) -> dict[str, list[str]]:
 
 def _inf_strings(sections: dict[str, list[str]]) -> dict[str, str]:
     strings: dict[str, str] = {}
-    for line in sections.get("strings", []):
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip().strip("%").lower()
-        parts = _split_inf_fields(value)
-        strings[key] = (parts[0] if parts else value).strip().strip('"')
+    string_sections = [
+        lines
+        for name, lines in sections.items()
+        if name == "strings" or name.startswith("strings.")
+    ]
+    for lines in string_sections:
+        for line in lines:
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip().strip("%").lower()
+            parts = _split_inf_fields(value)
+            strings[key] = (parts[0] if parts else value).strip().strip('"')
     return strings
 
 
@@ -118,6 +146,35 @@ def _inf_alias_to_reg() -> dict[str, str]:
         for name in names:
             result[_normalize_inf_alias(name)] = reg
     return result
+
+
+def _inf_copy_aliases(
+    sections: dict[str, list[str]],
+    by_name: dict[str, Path],
+    strings: dict[str, str],
+) -> dict[str, Path]:
+    aliases: dict[str, Path] = {}
+    ignored_sections = {"version", "destinationdirs", "sourcedisksnames", "sourcedisksfiles"}
+    for section_name, lines in sections.items():
+        if section_name in ignored_sections or section_name.startswith("strings"):
+            continue
+        for line in lines:
+            if "=" in line:
+                continue
+            fields = _split_inf_fields(line)
+            if not fields:
+                continue
+            destination = _expand_inf_vars(fields[0], strings).strip().lstrip("@").replace("\\", "/")
+            destination_name = Path(destination).name.lower()
+            if Path(destination_name).suffix.lower() not in MAPPABLE_CURSOR_EXTS:
+                continue
+            source = destination
+            if len(fields) > 1 and fields[1].strip():
+                source = _expand_inf_vars(fields[1], strings).strip().replace("\\", "/")
+            source_path = by_name.get(Path(source).name.lower())
+            if source_path:
+                aliases[destination_name] = source_path
+    return aliases
 
 
 def _cursor_path_from_inf_value(
@@ -171,8 +228,8 @@ def _apply_inf_scheme_list(
 
 
 def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict[str, Path]:
-    infs = sorted(root.rglob("*.inf"))
-    files = [p for p in root.rglob("*") if p.suffix.lower() in {".cur", ".ani"}]
+    infs = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ".inf")
+    files = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in MAPPABLE_CURSOR_EXTS]
     if not infs:
         return map_files_to_roles(files) if use_filename_fallback else {}
     mapping: dict[str, Path] = {}
@@ -185,6 +242,8 @@ def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict
     for inf in infs:
         sections = _parse_inf_sections(_decode_inf_text(inf))
         strings = _inf_strings(sections)
+        inf_by_name = dict(by_name)
+        inf_by_name.update(_inf_copy_aliases(sections, by_name, strings))
         for lines in sections.values():
             for line in lines:
                 fields = _split_inf_fields(line)
@@ -195,7 +254,7 @@ def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict
                         if len(value_parts) > 1 and not re.search(r"\.(cur|ani)\b|%", value_parts[0], re.I):
                             value_parts = value_parts[1:]
                         if value_parts:
-                            _apply_inf_scheme_list(",".join(value_parts), root, by_name, by_relative, strings, mapping)
+                            _apply_inf_scheme_list(",".join(value_parts), root, inf_by_name, by_relative, strings, mapping)
                         continue
                     if "control panel\\cursors" not in field:
                         continue
@@ -205,7 +264,7 @@ def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict
                     if not reg:
                         continue
                     for candidate in reversed(fields[index + 2:]):
-                        path = _cursor_path_from_inf_value(candidate, root, by_name, by_relative, strings)
+                        path = _cursor_path_from_inf_value(candidate, root, inf_by_name, by_relative, strings)
                         if path:
                             mapping[reg] = path
                             break
@@ -215,10 +274,10 @@ def parse_inf_mapping(root: Path, *, use_filename_fallback: bool = True) -> dict
                 reg = alias_to_reg.get(_normalize_inf_alias(_expand_inf_vars(key, strings)))
                 if not reg:
                     continue
-                path = _cursor_path_from_inf_value(value, root, by_name, by_relative, strings)
+                path = _cursor_path_from_inf_value(value, root, inf_by_name, by_relative, strings)
                 if path:
                     mapping[reg] = path
-    if not mapping and use_filename_fallback:
-        mapping.update(map_files_to_roles(files))
+    if use_filename_fallback:
+        for reg_name, path in map_files_to_roles(files).items():
+            mapping.setdefault(reg_name, path)
     return mapping
-

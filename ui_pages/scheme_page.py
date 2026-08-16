@@ -314,12 +314,15 @@ class SchemePage(QWidget):
         self.applyButton.setIcon(FIF.ACCEPT)
         self.buildButton = PushButton("生成安装包")
         self.buildButton.setIcon(FIF.APPLICATION)
+        self.exportZipButton = PushButton("导出 ZIP")
+        self.exportZipButton.setIcon(FIF.FOLDER)
         self.restoreButton = PushButton("恢复应用前方案")
         self.restoreButton.setIcon(FIF.RETURN)
         action_row.addWidget(self.sizeSettingsButton, 0, 0)
-        action_row.addWidget(self.buildButton, 0, 1)
+        action_row.addWidget(self.exportZipButton, 0, 1)
         action_row.addWidget(self.restoreButton, 1, 0)
-        action_row.addWidget(self.applyButton, 1, 1)
+        action_row.addWidget(self.buildButton, 1, 1)
+        action_row.addWidget(self.applyButton, 2, 0, 1, 2)
         right_layout.addLayout(action_row)
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
@@ -361,6 +364,7 @@ class SchemePage(QWidget):
         self.renameButton.clicked.connect(self.renameScheme)
         self.applyButton.clicked.connect(self.applyScheme)
         self.buildButton.clicked.connect(self.buildInstaller)
+        self.exportZipButton.clicked.connect(self.exportZipPackage)
         self.exportPreviewButton.clicked.connect(self.exportPreviewScreenshot)
         self.restoreButton.clicked.connect(self.restoreCursor)
         self.cancelTaskButton.clicked.connect(self.cancelCurrentTask)
@@ -540,13 +544,16 @@ class SchemePage(QWidget):
         self.emptyGuide.setVisible(not has_scheme or not has_selection)
         build_reason = self.buildDisabledReason()
         self.buildButton.setEnabled(not build_reason)
+        self.exportZipButton.setEnabled(not build_reason)
         self.applyButton.setEnabled(not self.taskRunning and has_selection)
         if build_reason:
             self.buildButton.setToolTip(f"当前方案还不能生成安装包：{build_reason}")
+            self.exportZipButton.setToolTip(f"当前方案还不能导出 ZIP：{build_reason}")
             if not self.taskRunning and (not self.status.text() or self.status.text() in {"完成", "失败"}):
                 self.status.setText(f"当前方案还不能生成安装包：{build_reason}")
         else:
             self.buildButton.setToolTip("当前方案可生成安装包。")
+            self.exportZipButton.setToolTip("当前方案可导出包含 INF 的 ZIP。")
 
     def clearGrid(self, layout: QGridLayout) -> None:
         while layout.count():
@@ -941,7 +948,7 @@ class SchemePage(QWidget):
             if len(resource_only) > 6:
                 preview += f" 等 {len(resource_only)} 个"
             lines.append(f"资源包：{preview}")
-            lines.append("资源包没有 INF 映射，不能直接应用，可在资源库中作为素材使用。")
+            lines.append("资源包未识别到鼠标角色映射，不能直接应用，可在资源库中作为素材使用。")
         if self.importResourceOnly:
             notes = [item for item in self.importResourceOnly[:3]]
             if notes:
@@ -981,12 +988,12 @@ class SchemePage(QWidget):
             self,
             "导入安装包、压缩包或光标文件",
             str(self.backend.configured_storage_root()),
-            "资源包和光标 (*.zip *.rar *.7z *.exe *.cur *.ani);;所有文件 (*.*)",
+            "资源包、光标和图片 (*.zip *.rar *.7z *.exe *.cur *.ani *.png *.jpg *.jpeg *.bmp *.gif *.webp *.ico);;所有文件 (*.*)",
         )
         import_paths: list[Path] = []
         for file_name in files:
             path = Path(file_name)
-            if path.suffix.lower() in {".cur", ".ani"}:
+            if path.suffix.lower() in EXTRA_RESOURCE_EXTS:
                 self.selected[self.current_preview] = path
                 self.rows[self.current_preview].setPath(path)
                 self.updateLargePreview(self.current_preview)
@@ -1035,7 +1042,7 @@ class SchemePage(QWidget):
                 self.showInfo("批量导入", f"识别到 {len(roots)} 份鼠标指针，正在批量添加。")
             for root in roots:
                 name = package.stem if len(roots) == 1 else root.name
-                search_root = extracted if len(roots) == 1 else root.parent
+                search_root = extracted if len(roots) == 1 else root
                 imported_name = self.importRootAsScheme(root, name, search_root, duplicate_policy="ask" if notify else "copy")
                 if imported_name:
                     imported.append(imported_name)
@@ -1048,16 +1055,16 @@ class SchemePage(QWidget):
 
     def detectSchemeRoots(self, extracted: Path) -> list[Path]:
         inf_roots = []
-        for inf in extracted.rglob("*.inf"):
+        for inf in (path for path in extracted.rglob("*") if path.is_file() and path.suffix.lower() == ".inf"):
             root = inf.parent
-            if any(p.suffix.lower() in {".cur", ".ani"} for p in root.rglob("*")):
+            if any(p.is_file() and p.suffix.lower() in EXTRA_RESOURCE_EXTS for p in root.rglob("*")):
                 inf_roots.append(root)
         unique = list(dict.fromkeys(inf_roots))
         if unique:
             return unique
         child_roots = []
         for child in (extracted.iterdir() if extracted.exists() else []):
-            if child.is_dir() and any(p.suffix.lower() in {".cur", ".ani"} for p in child.rglob("*")):
+            if child.is_dir() and any(p.is_file() and p.suffix.lower() in EXTRA_RESOURCE_EXTS for p in child.rglob("*")):
                 child_roots.append(child)
         if len(child_roots) > 1:
             return child_roots
@@ -1124,12 +1131,11 @@ class SchemePage(QWidget):
                     index += 1
                 name = f"{base}_{index}"
                 scheme_dir = self.backend.SCHEME_LIBRARY / name
-            has_inf = any(root.rglob("*.inf"))
-            if not has_inf:
-                return self.importRootAsResourceOnly(root, name, root, "压缩包内没有 INF 文件，已作为资源包导入。")
-            mapping = self.backend.parse_inf_mapping(root, use_filename_fallback=False)
+            has_inf = any(path.is_file() and path.suffix.lower() == ".inf" for path in root.rglob("*"))
+            mapping = self.backend.parse_inf_mapping(root, use_filename_fallback=True)
             if not mapping:
-                return self.importRootAsResourceOnly(root, name, root, "INF 未解析到鼠标角色映射，已作为资源包导入。")
+                reason = "INF 和文件名均未识别到鼠标角色映射，已作为资源包导入。" if has_inf else "文件名未识别到鼠标角色映射，已作为资源包导入。"
+                return self.importRootAsResourceOnly(root, name, root, reason)
             scheme_dir.mkdir(parents=True, exist_ok=True)
             files = {}
             for reg_name, source in mapping.items():
@@ -1140,7 +1146,8 @@ class SchemePage(QWidget):
                 shutil.copy2(source, scheme_dir / output_name)
                 files[reg_name] = output_name
             extra_names = self.copyExtraFilesToScheme(scheme_dir, self.extraResourcesFromRoot(root, mapping, search_root))
-            self.writeManifest(name, files, scheme_dir, extra_names, {})
+            import_note = "INF 映射已识别。" if has_inf else "未包含 INF，已根据文件名或编号识别鼠标角色。"
+            self.writeManifest(name, files, scheme_dir, extra_names, {}, import_note=import_note)
             return name
         except Exception as exc:
             self.importFailed.append(f"{raw_name}: {exc}")
@@ -1361,6 +1368,69 @@ class SchemePage(QWidget):
                 pass
         return ImageFont.load_default()
 
+    def prepareDistributionPackage(
+        self,
+        package_dir: Path,
+        theme: str,
+        pixels: int,
+        *,
+        inf_source_subdir: str = "assets",
+        include_extras: bool = False,
+    ) -> tuple[dict[str, str], Path]:
+        if package_dir.exists():
+            shutil.rmtree(package_dir)
+        package_dir.mkdir(parents=True, exist_ok=True)
+        files = self.prepareAssets(package_dir)
+        inf_path = self.backend.write_cursor_inf(
+            package_dir / "install.inf",
+            theme,
+            files,
+            pixels,
+            source_subdir=inf_source_subdir,
+        )
+        if include_extras and self.extraFiles:
+            self.copyExtraFilesToScheme(package_dir, self.extraFiles)
+        return files, inf_path
+
+    def exportZipPackage(self):
+        error = self.validate()
+        if error:
+            self.showWarn("还不能导出", error)
+            return
+        default_dir = self.backend.configured_output_root()
+        default_dir.mkdir(parents=True, exist_ok=True)
+        theme = self.backend.sanitize_name(self.schemeBox.currentText() or "鼠标方案")
+        pixels = self.backend.size_level_to_pixels(self.sizeLevel)
+        package_theme = self.backend.sanitize_name(f"{theme}_{pixels}px")
+        default_path = default_dir / f"{package_theme}_鼠标方案.zip"
+        file_name = self.save_file_name(self, "选择 ZIP 保存位置", str(default_path), "ZIP (*.zip)")
+        if not file_name:
+            return
+        target = Path(file_name)
+        if target.suffix.lower() != ".zip":
+            target = target.with_suffix(".zip")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = self.backend.load_settings()
+        data["output_root"] = str(target.parent.resolve())
+        self.backend.save_settings(data)
+
+        def work():
+            package_dir = self.backend.WORK_ROOT / "fluent_zip_package"
+            self.prepareDistributionPackage(
+                package_dir,
+                package_theme,
+                pixels,
+                inf_source_subdir="assets",
+                include_extras=True,
+            )
+            return self.backend.write_zip_from_directory(package_dir, target)
+
+        def done(path: Path):
+            self.showInfo("ZIP 导出完成", str(path))
+            self.open_path(path.parent)
+
+        self.runTask("正在导出 ZIP", work, done)
+
     def buildInstaller(self):
         error = self.validate()
         if error:
@@ -1381,10 +1451,17 @@ class SchemePage(QWidget):
 
         def work():
             package_dir = self.backend.WORK_ROOT / "fluent_installer_package"
-            package_dir.mkdir(parents=True, exist_ok=True)
-            files = self.prepareAssets(package_dir)
+            files, inf_path = self.prepareDistributionPackage(
+                package_dir,
+                installer_theme,
+                pixels,
+                inf_source_subdir="",
+            )
             installer_py = package_dir / "install_cursor_theme.py"
-            installer_py.write_text(self.backend.installer_source(installer_theme, files, pixels), encoding="utf-8")
+            installer_py.write_text(
+                self.backend.installer_source(installer_theme, files, pixels, inf_path.name),
+                encoding="utf-8",
+            )
             exe_name = f"{installer_theme}_鼠标样式安装器"
             icon_path = self.installerIcon(package_dir)
             python = self.backend.find_python_with_pyinstaller()
@@ -1406,6 +1483,8 @@ class SchemePage(QWidget):
                 str(self.backend.WORK_ROOT / "spec"),
                 "--add-data",
                 f"{package_dir / 'assets'};assets",
+                "--add-data",
+                f"{inf_path};.",
             ]
             if icon_path and icon_path.exists():
                 command.extend(["--icon", str(icon_path)])
@@ -1504,6 +1583,7 @@ class SchemePage(QWidget):
         self.taskRunning = True
         self.applyButton.setEnabled(False)
         self.buildButton.setEnabled(False)
+        self.exportZipButton.setEnabled(False)
         self.status.setText(title)
         self.taskProgress.setVisible(True)
         self.taskProgress.setRange(0, 0 if with_progress else 1)
@@ -1579,4 +1659,3 @@ class SchemePage(QWidget):
     def showError(self, title: str, exc):
         self.backend.log_error(title, exc)
         InfoBar.error(title=title, content=str(exc), orient=Qt.Horizontal, isClosable=True, position=InfoBarPosition.TOP_RIGHT, duration=5500, parent=self.window())
-

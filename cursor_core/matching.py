@@ -6,6 +6,9 @@ from pathlib import Path
 from .cursors import CURSOR_ROLES
 
 
+MAPPABLE_CURSOR_EXTS = {".cur", ".ani", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".ico"}
+
+
 def _cursor_name_parts(path: Path) -> tuple[set[str], str]:
     stem = path.stem.lower()
     tokens = {token for token in re.split(r"[^a-z0-9\u4e00-\u9fff]+", stem) if token}
@@ -28,7 +31,10 @@ def _cursor_name_matches(path: Path, keywords: list[str]) -> bool:
 
 def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
     mapping: dict[str, Path] = {}
-    candidates = [p for p in files if p.suffix.lower() in {".cur", ".ani"}]
+    candidates = sorted(
+        (p for p in files if p.suffix.lower() in MAPPABLE_CURSOR_EXTS),
+        key=lambda path: (path.name.lower(), str(path).lower()),
+    )
     rules = [
         ("Hand", ["hand", "link", "pointer_hand", "pointerhand", "pointing_hand", "pointinghand", "手指", "链接", "链接选择"]),
         ("NWPen", ["pen", "nwpen", "handwriting", "ink", "hand_write", "手写"]),
@@ -55,10 +61,12 @@ def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
             if _cursor_name_matches(path, keys):
                 mapping[reg] = path
                 break
-    numbered = {p.stem: p for p in candidates if p.stem.isdigit()}
+    numbered: dict[int, Path] = {}
+    for path in candidates:
+        match = re.match(r"^0*(\d{1,2})(?:[^0-9].*)?$", path.stem)
+        if match:
+            numbered.setdefault(int(match.group(1)), path)
     for index, role in enumerate(CURSOR_ROLES, start=1):
-        key = f"{index:02d}"
-        if role.reg_name not in mapping and key in numbered:
-            mapping[role.reg_name] = numbered[key]
+        if role.reg_name not in mapping and index in numbered and numbered[index] not in mapping.values():
+            mapping[role.reg_name] = numbered[index]
     return mapping
-
