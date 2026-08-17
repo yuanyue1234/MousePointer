@@ -32,6 +32,7 @@ from cursor_core.cursors import (
     cursor_kind_summary as core_cursor_kind_summary,
     cursor_kind_summary_text as core_cursor_kind_summary_text,
 )
+from cursor_core.preview import fit_alpha_to_canvas
 from cursor_core.importer import EXTRA_RESOURCE_EXTS
 
 class DropArea(CardWidget):
@@ -174,7 +175,14 @@ class CursorPreview(QLabel):
             self.update()
             return
         try:
-            image = backend.cursor_preview_image_sized(path, (size * 3, size * 3), min(size * 2, 128)).convert("RGBA")
+            if path.suffix.lower() == ".cur":
+                image = backend.render_cursor_with_windows(path, size * 3)
+                if image is None:
+                    image = backend.cursor_preview_image_sized(path, (size * 3, size * 3), min(size * 2, 128))
+                image = fit_alpha_to_canvas(image, size * 3, max(6, size // 3))
+            else:
+                image = backend.cursor_preview_image_sized(path, (size * 3, size * 3), min(size * 2, 128))
+            image = image.convert("RGBA")
             pixmap = pixmap_from_image(image)
             self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         except Exception:
@@ -189,7 +197,10 @@ class CursorPreview(QLabel):
         try:
             cursor_path = backend.default_cursor_path(role)
             if cursor_path and cursor_path.exists():
-                image = backend.cursor_preview_image_sized(cursor_path, (size * 3, size * 3), min(size * 2, 128)).convert("RGBA")
+                image = backend.render_cursor_with_windows(cursor_path, size * 3)
+                if image is None:
+                    image = backend.cursor_preview_image_sized(cursor_path, (size * 3, size * 3), min(size * 2, 128))
+                image = fit_alpha_to_canvas(image, size * 3, max(6, size // 3)).convert("RGBA")
                 pixmap = pixmap_from_image(image)
             else:
                 icon = role_icon_path(backend, role)
@@ -455,7 +466,14 @@ class CursorPreviewWindow(QDialog):
                 else:
                     self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200)]
             else:
-                self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200)]
+                if path.suffix.lower() == ".cur":
+                    image = self.backend.render_cursor_with_windows(path, 200)
+                    if image is None:
+                        image = self.backend.cursor_preview_image_sized(path, (200, 200), 128)
+                    image = fit_alpha_to_canvas(image, 200, 20)
+                else:
+                    image = self.backend.cursor_preview_image_sized(path, (200, 200), 128)
+                self.frames = [pixmap_from_image(image, 200)]
             if not self.frames:
                 raise RuntimeError("没有生成可用预览。")
             self.preview.setPixmap(self.frames[0])
@@ -652,4 +670,3 @@ class ExtraResourceItem(QWidget):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.CopyAction)
-

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from cursor_core.cursors import cursor_kind
+from cursor_core.preview import fit_alpha_to_canvas
 
 
 PREVIEW_QSS = """
@@ -98,7 +99,7 @@ def pixmap_from_image(image, target_size: int | None = None) -> QPixmap:
 
 def file_cache_key(path: Path, size: int) -> str:
     stat = path.stat()
-    payload = f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|{size}".encode("utf-8", "ignore")
+    payload = f"fit-v4|{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|{size}".encode("utf-8", "ignore")
     return hashlib.sha1(payload).hexdigest()
 
 
@@ -244,7 +245,14 @@ class CursorPreviewWindow(QWidget):
                 return self.backend.Image.open(cache_path).convert("RGBA")
             except Exception:
                 pass
-        image = self.backend.cursor_preview_image_sized(path, (size, size), 128).convert("RGBA")
+        if path.suffix.lower() == ".cur":
+            image = self.backend.render_cursor_with_windows(path, size)
+            if image is None:
+                image = self.backend.cursor_preview_image_sized(path, (size, size), 128)
+            image = fit_alpha_to_canvas(image, size, 20)
+        else:
+            image = self.backend.cursor_preview_image_sized(path, (size, size), 128)
+        image = image.convert("RGBA")
         try:
             image.save(cache_path)
         except Exception:

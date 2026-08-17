@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import shutil
 import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -17,7 +16,6 @@ from qfluentwidgets import (
     ScrollArea,
     StrongBodyLabel,
     SubtitleLabel,
-    ToggleButton,
 )
 
 
@@ -46,7 +44,6 @@ class ResourcePage(QWidget):
         self.open_url = open_url
         self.cursor_summary_text = cursor_summary_text
         self.style_summary_chip = style_summary_chip
-        self.gridMode = False
         self.deleted: dict[str, Path] = {}
         self.selectedName: str | None = None
         self.cardWidgets: dict[str, QWidget] = {}
@@ -67,7 +64,6 @@ class ResourcePage(QWidget):
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(14)
         layout.addWidget(SubtitleLabel("资源库"))
-        layout.addWidget(CaptionLabel("打开在线资源库下载文件，放入鼠标文件目录后点击刷新。"))
 
         row = QHBoxLayout()
         self.openWeb = PushButton("在线资源库")
@@ -78,18 +74,12 @@ class ResourcePage(QWidget):
         self.importFolderButton.setIcon(FIF.FOLDER)
         self.refresh = PrimaryPushButton("刷新")
         self.refresh.setIcon(FIF.SYNC)
-        self.restoreButton = PushButton("恢复上一份鼠标方案")
-        self.restoreButton.setIcon(FIF.RETURN)
-        self.gridButton = ToggleButton("九宫格")
-        self.gridButton.setIcon(FIF.TILES)
-        for button in [self.openWeb, self.importButton, self.importFolderButton, self.refresh, self.restoreButton, self.gridButton]:
+        for button in [self.openWeb, self.importButton, self.importFolderButton, self.refresh]:
             button.setMinimumWidth(104)
         row.addWidget(self.openWeb)
         row.addWidget(self.importButton)
         row.addWidget(self.importFolderButton)
         row.addWidget(self.refresh)
-        row.addWidget(self.restoreButton)
-        row.addWidget(self.gridButton)
         row.addStretch(1)
         layout.addLayout(row)
 
@@ -99,8 +89,8 @@ class ResourcePage(QWidget):
 
         self.container = QWidget()
         self.container.setStyleSheet("background: transparent;")
-        self.cards = QVBoxLayout(self.container)
-        self.cards.setSpacing(10)
+        self.cards = QGridLayout(self.container)
+        self.cards.setSpacing(12)
         scroll = ScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
@@ -129,8 +119,6 @@ class ResourcePage(QWidget):
         self.importButton.clicked.connect(self.importResources)
         self.importFolderButton.clicked.connect(self.importResourceFolder)
         self.refresh.clicked.connect(self.render)
-        self.restoreButton.clicked.connect(self.restoreCursor)
-        self.gridButton.clicked.connect(self.toggleGrid)
         self.applySelectedButton.clicked.connect(self.applySelectedResource)
         self.deleteSelectedButton.clicked.connect(self.deleteSelectedResources)
         self.loadedOnce = False
@@ -143,17 +131,13 @@ class ResourcePage(QWidget):
             self.loadedOnce = True
             QTimer.singleShot(0, self.render)
 
-    def toggleGrid(self):
-        self.gridMode = self.gridButton.isChecked()
-        self.render()
-
     def resourceGridColumns(self) -> int:
         width = self.scroll.viewport().width() if hasattr(self.scroll, "viewport") else self.width()
-        return max(1, min(4, width // 340))
+        return max(1, min(5, width // 250))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self.gridMode and self.loadedOnce:
+        if self.loadedOnce:
             columns = self.resourceGridColumns()
             if getattr(self, "_resourceGridColumns", None) != columns:
                 self._resourceGridColumns = columns
@@ -180,33 +164,32 @@ class ResourcePage(QWidget):
                 if item.widget():
                     item.widget().deleteLater()
             QWidget().setLayout(old)
-        self.cards = QGridLayout(self.container) if self.gridMode else QVBoxLayout(self.container)
-        self.cards.setSpacing(10)
-        if self.gridMode:
-            self.cards.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-            self._resourceGridColumns = self.resourceGridColumns()
-        names = self.scheme_page.schemeNames(include_resource_only=True)
+        self.cards = QGridLayout(self.container)
+        self.cards.setSpacing(12)
+        self.cards.setAlignment(Qt.AlignTop)
+        self._resourceGridColumns = self.resourceGridColumns()
+        names = sorted(
+            self.scheme_page.schemeNames(include_resource_only=True),
+            key=lambda name: (self.backend.scheme_order_value(self.backend.SCHEME_LIBRARY / name), name),
+            reverse=True,
+        )
         if self.selectedName not in names:
             self.selectedName = None
         self.cardWidgets = {}
         if not names:
             empty = BodyLabel("暂无资源")
-            if self.gridMode:
-                self.cards.addWidget(empty, 0, 0)
-            else:
-                self.cards.addWidget(empty)
+            self.cards.addWidget(empty, 0, 0)
             self.updateSelectionControls()
             return
         for index, name in enumerate(names):
             card = QWidget()
             card.setObjectName("resourceCard")
             card.setCursor(Qt.PointingHandCursor)
-            if self.gridMode:
-                card.setFixedSize(320, 260)
-            else:
-                card.setMinimumHeight(92)
+            card.setMinimumWidth(220)
+            card.setFixedHeight(206)
+            card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             self.cardWidgets[name] = card
-            layout = QVBoxLayout(card) if self.gridMode else QHBoxLayout(card)
+            layout = QVBoxLayout(card)
             layout.setContentsMargins(14, 12, 14, 12)
             layout.setSpacing(10)
             text = QVBoxLayout()
@@ -226,11 +209,12 @@ class ResourcePage(QWidget):
             extras = manifest.get("extras", []) if isinstance(manifest, dict) else []
             count_text = f"{len(extras)} 个资源，无映射" if self.backend.scheme_is_resource_only(name) else f"{len(files)} 个鼠标状态"
             text.addWidget(CaptionLabel(count_text))
-            layout.addLayout(text, 1 if not self.gridMode else 0)
+            layout.addLayout(text)
             preview_grid = QGridLayout()
             preview_grid.setHorizontalSpacing(6)
             preview_grid.setVerticalSpacing(6)
-            columns = 5 if self.gridMode else 9
+            columns = 3
+            preview_grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
             shown_index = 0
             for role in self.backend.CURSOR_ROLES:
                 if shown_index >= 6:
@@ -241,21 +225,18 @@ class ResourcePage(QWidget):
                 path = scheme_dir / file_name
                 if not path.exists():
                     continue
-                preview = self.cursor_preview_cls(46 if self.gridMode else 38)
+                preview = self.cursor_preview_cls(42)
                 preview.setToolTip(role.label)
                 preview_grid.addWidget(preview, shown_index // columns, shown_index % columns)
-                self.previewQueue.append((generation, preview, path, 44 if self.gridMode else 34, role))
+                self.previewQueue.append((generation, preview, path, 38, role))
                 shown_index += 1
             layout.addLayout(preview_grid, 1)
             card.mousePressEvent = self.resourceCardPressHandler(name)
             self.updateResourceCardStyle(name)
-            if self.gridMode:
-                columns = max(1, getattr(self, "_resourceGridColumns", self.resourceGridColumns()))
-                self.cards.addWidget(card, index // columns, index % columns)
-            else:
-                self.cards.addWidget(card)
-        if not self.gridMode:
-            self.cards.addStretch(1)
+            columns = max(1, getattr(self, "_resourceGridColumns", self.resourceGridColumns()))
+            self.cards.addWidget(card, index // columns, index % columns)
+        for column in range(max(1, self._resourceGridColumns)):
+            self.cards.setColumnStretch(column, 1)
         self.updateSelectionControls()
         self.schedulePreviewBatch()
 
@@ -295,8 +276,8 @@ class ResourcePage(QWidget):
             )
         else:
             card.setStyleSheet(
-                "#resourceCard { background: #ffffff; border: 1px solid transparent; "
-                "border-radius: 8px; } #resourceCard:hover { background: #f4fbff; }"
+                "#resourceCard { background: #f8fafc; border: 1px solid transparent; "
+                "border-radius: 8px; } #resourceCard:hover { background: #eef6ff; }"
             )
 
     def setResourceSelected(self, name: str, selected: bool) -> None:
@@ -382,32 +363,6 @@ class ResourcePage(QWidget):
         self.scheme_page.loadScheme(name)
         self.scheme_page.applyScheme()
 
-    def deleteOrRestoreResource(self, name: str, button: PushButton):
-        source = self.backend.SCHEME_LIBRARY / name
-        if name in self.deleted:
-            target = self.deleted.pop(name)
-            if target.exists():
-                if source.exists():
-                    shutil.rmtree(source, ignore_errors=True)
-                target.rename(source)
-            button.setText("删除")
-            button.setIcon(FIF.DELETE)
-            self.scheme_page.refreshSchemes()
-            return
-        if not source.exists():
-            return
-        trash_root = self.backend.WORK_ROOT / "resource_trash"
-        trash_root.mkdir(parents=True, exist_ok=True)
-        target = trash_root / f"{name}_{int(self.backend.time.time())}"
-        source.rename(target)
-        self.deleted[name] = target
-        button.setText("恢复")
-        button.setIcon(FIF.RETURN)
-        self.scheme_page.refreshSchemes()
-
-    def restoreCursor(self):
-        self.scheme_page.runTask("正在恢复鼠标方案", self.backend.restore_cursor_backup, lambda _value: InfoBar.success(title="已恢复", content="已恢复应用前鼠标方案", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window()))
-
     def importDroppedResources(self, paths: list[Path]):
         paths = [Path(path) for path in paths]
         if not paths:
@@ -422,6 +377,8 @@ class ResourcePage(QWidget):
 
         def done(imported: list[str]):
             self.scheme_page.refreshSchemes()
+            if imported and imported[-1] in self.scheme_page.schemeNames(include_resource_only=True):
+                self.scheme_page.schemeBox.setCurrentText(imported[-1])
             self.render()
             self.scheme_page.showImportSummary(imported)
 

@@ -9,6 +9,7 @@ MousePointer.WinUI/
 *.pyc
 *.pyo
 *.log
+/错误记录.txt
 *.rar
 _build/
 PyQt-Fluent-Widgets-master/

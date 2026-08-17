@@ -36,6 +36,8 @@ from qfluentwidgets import (
     StrongBodyLabel,
     SubtitleLabel,
     SwitchButton,
+    ToggleButton,
+    ToolButton,
 )
 
 from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS
@@ -136,29 +138,76 @@ class SchemePage(QWidget):
         title_box.addWidget(CaptionLabel("选择、导入、预览并应用鼠标指针方案"))
         header.addLayout(title_box)
         header.addStretch(1)
-        self.schemeBox = ComboBox()
-        self.schemeBox.setMinimumWidth(160)
-        self.schemeBox.setMaximumWidth(280)
-        self.schemeBox.currentTextChanged.connect(self.loadScheme)
-        header.addWidget(self.schemeBox)
+        current_box = QVBoxLayout()
+        current_box.setSpacing(2)
+        current_caption = CaptionLabel("当前方案")
+        current_caption.setAlignment(Qt.AlignRight)
+        self.currentSchemeName = StrongBodyLabel("暂无方案")
+        self.currentSchemeName.setAlignment(Qt.AlignRight)
+        self.currentSchemeName.setMaximumWidth(320)
+        current_box.addWidget(current_caption)
+        current_box.addWidget(self.currentSchemeName)
+        header.addLayout(current_box)
         left_layout.addLayout(header)
+
+        self.schemeBox = ComboBox(left)
+        self.schemeBox.hide()
+        self.schemeBox.currentTextChanged.connect(self.onSchemeSelected)
+        self.schemeButtons: dict[str, ToggleButton] = {}
+        self.schemePicker = QWidget()
+        picker_layout = QHBoxLayout(self.schemePicker)
+        picker_layout.setContentsMargins(0, 0, 0, 0)
+        picker_layout.setSpacing(8)
+        picker_layout.addWidget(CaptionLabel("最近方案"))
+        self.schemePreviousButton = ToolButton()
+        self.schemePreviousButton.setIcon(FIF.PAGE_LEFT)
+        self.schemePreviousButton.setToolTip("向前查看更多方案")
+        self.schemePreviousButton.setFixedSize(34, 34)
+        self.schemeNextButton = ToolButton()
+        self.schemeNextButton.setIcon(FIF.PAGE_RIGHT)
+        self.schemeNextButton.setToolTip("向后查看更多方案")
+        self.schemeNextButton.setFixedSize(34, 34)
+        self.schemeScroll = ScrollArea()
+        self.schemeScroll.setFixedHeight(46)
+        self.schemeScroll.setWidgetResizable(False)
+        self.schemeScroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.schemeScroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.schemeScroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self.schemePickerWidget = QWidget()
+        self.schemePickerWidget.setStyleSheet("background: transparent;")
+        self.schemeButtonLayout = QHBoxLayout(self.schemePickerWidget)
+        self.schemeButtonLayout.setContentsMargins(0, 2, 0, 2)
+        self.schemeButtonLayout.setSpacing(8)
+        self.schemeButtonLayout.setAlignment(Qt.AlignLeft)
+        self.schemeScroll.setWidget(self.schemePickerWidget)
+        picker_layout.addWidget(self.schemePreviousButton)
+        picker_layout.addWidget(self.schemeScroll, 1)
+        picker_layout.addWidget(self.schemeNextButton)
+        self.schemePreviousButton.clicked.connect(lambda: self.scrollSchemePicker(-360))
+        self.schemeNextButton.clicked.connect(lambda: self.scrollSchemePicker(360))
+        left_layout.addWidget(self.schemePicker)
 
         toolbar = QHBoxLayout()
         self.newButton = PushButton("新建")
         self.newButton.setIcon(FIF.ADD)
-        self.renameButton = PushButton("重命名")
+        self.renameButton = ToolButton()
         self.renameButton.setIcon(FIF.EDIT)
-        self.deleteButton = PushButton("删除")
+        self.renameButton.setToolTip("重命名当前方案")
+        self.deleteButton = ToolButton()
         self.deleteButton.setIcon(FIF.DELETE)
-        self.importButton = PrimaryPushButton("导入压缩包")
+        self.deleteButton.setToolTip("删除当前方案")
+        self.importButton = PrimaryPushButton("导入")
         self.importButton.setIcon(FIF.DOWNLOAD)
-        self.importFolderButton = PushButton("导入文件夹")
+        self.importButton.setToolTip("导入压缩包、安装器或光标文件")
+        self.importFolderButton = ToolButton()
         self.importFolderButton.setIcon(FIF.FOLDER)
-        self.onlineLibraryButton = PushButton("在线资源库")
-        self.onlineLibraryButton.setIcon(FIF.LINK)
-        self.exportPreviewButton = PushButton("截图导出")
+        self.importFolderButton.setToolTip("导入文件夹")
+        self.exportPreviewButton = ToolButton()
         self.exportPreviewButton.setIcon(FIF.PHOTO)
-        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton, self.onlineLibraryButton, self.exportPreviewButton]:
+        self.exportPreviewButton.setToolTip("导出方案截图")
+        for button in [self.renameButton, self.deleteButton, self.importFolderButton, self.exportPreviewButton]:
+            button.setFixedSize(34, 34)
+        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton, self.exportPreviewButton]:
             toolbar.addWidget(button)
         toolbar.addStretch(1)
         left_layout.addLayout(toolbar)
@@ -257,9 +306,20 @@ class SchemePage(QWidget):
         self.rightPane = right
         right.setFixedWidth(360)
         right.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        right_layout = QVBoxLayout(right)
+        right_shell_layout = QVBoxLayout(right)
+        right_shell_layout.setContentsMargins(0, 0, 0, 0)
+        right_shell_layout.setSpacing(0)
+        self.rightScroll = ScrollArea()
+        self.rightScroll.setWidgetResizable(True)
+        self.rightScroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.rightScroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        right_content = QWidget()
+        right_content.setStyleSheet("background: transparent;")
+        right_layout = QVBoxLayout(right_content)
         right_layout.setContentsMargins(18, 18, 18, 18)
         right_layout.setSpacing(12)
+        self.rightScroll.setWidget(right_content)
+        right_shell_layout.addWidget(self.rightScroll)
         right_layout.addWidget(SubtitleLabel("实时预览"))
         preview_tip = CaptionLabel("鼠标移入左侧配置行时同步切换")
         preview_tip.setWordWrap(True)
@@ -358,7 +418,6 @@ class SchemePage(QWidget):
         self.importFolderButton.clicked.connect(self.importFolder)
         self.emptyImportButton.clicked.connect(self.importPackage)
         self.emptyImportFolderButton.clicked.connect(self.importFolder)
-        self.onlineLibraryButton.clicked.connect(self.openOnlineLibrary)
         self.emptyOnlineLibraryButton.clicked.connect(self.openOnlineLibrary)
         self.newButton.clicked.connect(self.newScheme)
         self.deleteButton.clicked.connect(self.deleteScheme)
@@ -456,6 +515,71 @@ class SchemePage(QWidget):
     def invalidateSchemeCache(self) -> None:
         self._schemeNamesCache = None
 
+    def newestSchemeName(self, names: list[str]) -> str:
+        root = self.backend.SCHEME_LIBRARY
+        return max(names, key=lambda name: (self.backend.scheme_order_value(root / name), name)) if names else ""
+
+    def clearSchemeButtons(self) -> None:
+        while self.schemeButtonLayout.count():
+            item = self.schemeButtonLayout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.schemeButtons = {}
+
+    def refreshSchemePicker(self, names: list[str]) -> None:
+        self.clearSchemeButtons()
+        ordered = sorted(
+            names,
+            key=lambda name: (self.backend.scheme_order_value(self.backend.SCHEME_LIBRARY / name), name),
+            reverse=True,
+        )
+        total_width = 0
+        for name in ordered:
+            button = ToggleButton()
+            button.setText(name)
+            button.setToolTip(name)
+            width = max(112, min(210, self.fontMetrics().horizontalAdvance(name) + 34))
+            button.setFixedSize(width, 38)
+            button.clicked.connect(lambda _checked=False, scheme=name: self.selectSchemeFromPicker(scheme))
+            self.schemeButtonLayout.addWidget(button)
+            self.schemeButtons[name] = button
+            total_width += width
+        if ordered:
+            total_width += self.schemeButtonLayout.spacing() * (len(ordered) - 1)
+        self.schemePickerWidget.setFixedSize(max(1, total_width), 44)
+        self.schemePicker.setVisible(bool(ordered))
+        self.syncSchemePicker(self.schemeBox.currentText().strip())
+
+    def syncSchemePicker(self, name: str) -> None:
+        self.currentSchemeName.setText(name or "暂无方案")
+        self.currentSchemeName.setToolTip(name)
+        for scheme, button in self.schemeButtons.items():
+            blocked = button.blockSignals(True)
+            button.setChecked(scheme == name)
+            button.blockSignals(blocked)
+        button = self.schemeButtons.get(name)
+        if button:
+            QTimer.singleShot(0, lambda scheme=name: self.revealSchemeButton(scheme))
+
+    def revealSchemeButton(self, name: str) -> None:
+        button = self.schemeButtons.get(name)
+        if button:
+            self.schemeScroll.ensureWidgetVisible(button, 16, 0)
+
+    def scrollSchemePicker(self, delta: int) -> None:
+        bar = self.schemeScroll.horizontalScrollBar()
+        bar.setValue(bar.value() + delta)
+
+    def selectSchemeFromPicker(self, name: str) -> None:
+        if self.schemeBox.currentText() == name:
+            self.syncSchemePicker(name)
+            return
+        self.schemeBox.setCurrentText(name)
+
+    def onSchemeSelected(self, name: str) -> None:
+        self.syncSchemePicker(name.strip())
+        self.loadScheme(name)
+
     def currentSchemeDir(self) -> Path | None:
         name = self.schemeBox.currentText().strip()
         if not name:
@@ -467,17 +591,23 @@ class SchemePage(QWidget):
 
     def refreshSchemes(self):
         self.invalidateSchemeCache()
-        current = self.schemeBox.currentText()
-        self.schemeBox.clear()
+        current = self.schemeBox.currentText().strip()
+        if current == "正在加载方案...":
+            current = ""
         names = self.schemeNames(include_resource_only=True)
+        target = current if current in names else self.newestSchemeName(names)
+        blocked = self.schemeBox.blockSignals(True)
+        self.schemeBox.clear()
         self.schemeBox.addItems(names)
-        if current in names:
-            self.schemeBox.setCurrentText(current)
-            self.loadScheme(current)
-        elif names:
-            self.schemeBox.setCurrentIndex(0)
-            self.loadScheme(names[0])
+        if target:
+            self.schemeBox.setCurrentText(target)
+        self.schemeBox.blockSignals(blocked)
+        self.refreshSchemePicker(names)
+        if target:
+            self.syncSchemePicker(target)
+            self.loadScheme(target)
         else:
+            self.syncSchemePicker("")
             self.clearSelection()
         self.updateRuntimeInfo()
         self.updateFirstRunState()
@@ -496,6 +626,7 @@ class SchemePage(QWidget):
     def loadScheme(self, name: str):
         if not name:
             return
+        self.syncSchemePicker(name)
         self.loadingScheme = True
         try:
             scheme_dir, files = self.backend.scheme_manifest(name)
@@ -1039,6 +1170,8 @@ class SchemePage(QWidget):
         def done(imported: list[str]):
             if after_done:
                 after_done(imported)
+            if imported:
+                self._selectAfterRefresh = imported[-1]
             if imported or self.importResourceOnly or self.importSkipped or self.importFiltered or self.importFailed:
                 self.showImportSummary(imported)
 
@@ -1548,8 +1681,11 @@ class SchemePage(QWidget):
         while f"{base}{index}" in names:
             index += 1
         name = f"{base}{index}"
+        blocked = self.schemeBox.blockSignals(True)
         self.schemeBox.addItem(name)
         self.schemeBox.setCurrentText(name)
+        self.schemeBox.blockSignals(blocked)
+        self.syncSchemePicker(name)
         self.clearSelection()
 
     def renameScheme(self):
@@ -1577,15 +1713,8 @@ class SchemePage(QWidget):
         if not name:
             return
         try:
-            names = self.schemeNames(include_resource_only=True)
-            index = names.index(name) if name in names else -1
             shutil.rmtree(self.backend.SCHEME_LIBRARY / name, ignore_errors=True)
             self.refreshSchemes()
-            names_after = self.schemeNames(include_resource_only=True)
-            if names_after:
-                target_index = max(0, min(index - 1, len(names_after) - 1))
-                self.schemeBox.setCurrentText(names_after[target_index])
-                self.loadScheme(names_after[target_index])
             self.showInfo("删除完成", f"已删除：{name}")
         except Exception as exc:
             self.showError("删除失败", exc)
@@ -1648,6 +1777,10 @@ class SchemePage(QWidget):
         self.status.setText("完成")
         on_done(value)
         self.refreshSchemes()
+        target = getattr(self, "_selectAfterRefresh", "")
+        if target and target in self.schemeNames(include_resource_only=True):
+            self.schemeBox.setCurrentText(target)
+        self._selectAfterRefresh = ""
         self.updateRuntimeInfo()
         self.updateFirstRunState()
 

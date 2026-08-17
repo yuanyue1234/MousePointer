@@ -54,7 +54,6 @@ class SwitchPage(QWidget):
         layout.setSpacing(14)
         layout.addWidget(SubtitleLabel("自动切换"))
 
-        status_row = QHBoxLayout()
         status_text = QVBoxLayout()
         status_text.setSpacing(2)
         self.modeStatus = StrongBodyLabel("自动切换已关闭")
@@ -62,12 +61,7 @@ class SwitchPage(QWidget):
         self.modeDetail.setTextColor("#64748b", "#94a3b8")
         status_text.addWidget(self.modeStatus)
         status_text.addWidget(self.modeDetail)
-        self.saveStatus = CaptionLabel("已保存")
-        self.saveStatus.setTextColor("#64748b", "#94a3b8")
-        status_row.addLayout(status_text)
-        status_row.addStretch(1)
-        status_row.addWidget(self.saveStatus)
-        layout.addLayout(status_row)
+        layout.addLayout(status_text)
 
         self.modeSelector = SegmentedWidget()
         for mode, text in [("off", "关闭"), ("time", "定时"), ("timer", "间隔"), ("week", "每周"), ("input", "输入状态")]:
@@ -325,7 +319,6 @@ class SwitchPage(QWidget):
     def scheduleSave(self, *args):
         if self.loading:
             return
-        self.saveStatus.setText("保存中...")
         self.saveTimer.start(250)
 
     def activeMode(self) -> str:
@@ -480,9 +473,7 @@ class SwitchPage(QWidget):
             window = self.window()
             if hasattr(window, "refreshScheduleRuntime"):
                 window.refreshScheduleRuntime()
-            self.saveStatus.setText("已保存")
             self.updateModeStatus()
         except Exception as exc:
             self.backend.log_error("Fluent 切换设置保存失败", exc)
-            self.saveStatus.setText("保存失败")
             InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())

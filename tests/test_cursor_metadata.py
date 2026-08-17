@@ -17,16 +17,20 @@ from cursor_core.exporter import write_cursor_inf as core_write_cursor_inf
 from cursor_core.exporter import write_zip_from_directory as core_write_zip_from_directory
 from cursor_core.inf import parse_inf_mapping as core_parse_inf_mapping
 from cursor_core.matching import map_files_to_roles as core_map_files_to_roles
+from cursor_core.preview import fit_alpha_to_canvas
 
 DEPENDENCY_SKIP_REASON = ""
 try:
     from PIL import Image
     import main as backend
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
     from fluent_ui import MousePointerFluentWindow, SchemePage, close_runtime_mode, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
     from ui_pages.common import DeferredPage
+    from ui_pages.resource_page import ResourcePage
+    from ui_pages.scheme_widgets import CursorPreview, DropArea
+    from ui_pages.switch_page import SwitchPage
 except ModuleNotFoundError as exc:
     if exc.name not in {"PIL", "PySide6", "qfluentwidgets"}:
         raise
@@ -246,9 +250,97 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
                 "动 1  静 1",
             )
 
+    def test_static_cursor_preview_fills_canvas_without_distortion(self) -> None:
+        image = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        image.paste((20, 40, 60, 255), (10, 20, 30, 60))
+        fitted = fit_alpha_to_canvas(image, 200, 20)
+        bounds = fitted.getchannel("A").getbbox()
+        self.assertEqual(bounds, (60, 20, 140, 180))
+
+        opaque = Image.new("RGBA", (200, 200), (248, 251, 255, 255))
+        opaque.paste((20, 40, 60, 255), (10, 20, 30, 60))
+        fitted_opaque = fit_alpha_to_canvas(opaque, 200, 20)
+        self.assertEqual(fitted_opaque.getchannel("A").getbbox(), (60, 20, 140, 180))
+
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_scheme_page_opens_newest_scheme_with_quick_picker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            backend.apply_storage_root(storage)
+            for name, order in [("Older", 10), ("Newest", 20)]:
+                folder = backend.SCHEME_LIBRARY / name
+                folder.mkdir(parents=True)
+                Image.new("RGBA", (8, 8), (20, 40, 60, 255)).save(folder / "arrow.png")
+                backend.write_json_atomic(folder / "scheme.json", {
+                    "name": name,
+                    "order": order,
+                    "files": {"Arrow": "arrow.png"},
+                })
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                self.assertEqual(page.schemeBox.currentText(), "Newest")
+                self.assertEqual(list(page.schemeButtons), ["Newest", "Older"])
+                self.assertTrue(page.schemeBox.isHidden())
+                self.assertEqual(page.currentSchemeName.text(), "Newest")
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_resource_page_is_grid_only_and_switch_page_has_no_save_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            old_schedule = backend.SCHEDULE_FILE
+            old_week = backend.WEEK_SCHEDULE_FILE
+            storage = Path(tmp) / "storage"
+            backend.apply_storage_root(storage)
+            backend.SCHEDULE_FILE = storage / "schedule.json"
+            backend.WEEK_SCHEDULE_FILE = storage / "week.json"
+            backend.SCHEDULE_FILE.write_text("[]", encoding="utf-8")
+            backend.WEEK_SCHEDULE_FILE.write_text("{}", encoding="utf-8")
+            folder = backend.SCHEME_LIBRARY / "Grid Scheme"
+            folder.mkdir(parents=True)
+            Image.new("RGBA", (8, 8), (20, 40, 60, 255)).save(folder / "arrow.png")
+            backend.write_json_atomic(folder / "scheme.json", {
+                "name": "Grid Scheme",
+                "files": {"Arrow": "arrow.png"},
+            })
+            page = SchemePage(backend)
+            resource = None
+            switch = None
+            try:
+                page.refreshSchemes()
+                resource = ResourcePage(
+                    backend,
+                    page,
+                    drop_area_cls=DropArea,
+                    cursor_preview_cls=CursorPreview,
+                    open_file_names=lambda *_args: [],
+                    existing_directory=lambda *_args: "",
+                    open_url=lambda *_args: True,
+                    cursor_summary_text=cursor_kind_summary_text,
+                    style_summary_chip=lambda *_args: None,
+                )
+                resource.render()
+                self.assertIsInstance(resource.cards, QGridLayout)
+                self.assertFalse(hasattr(resource, "gridButton"))
+                switch = SwitchPage(backend, page)
+                self.assertFalse(hasattr(switch, "saveStatus"))
+            finally:
+                if switch:
+                    switch.deleteLater()
+                if resource:
+                    resource.deleteLater()
+                page.deleteLater()
+                backend.SCHEDULE_FILE = old_schedule
+                backend.WEEK_SCHEDULE_FILE = old_week
+                backend.apply_storage_root(old_root)
+
     def test_deferred_page_builds_content_once(self) -> None:
         _app = QApplication.instance() or QApplication([])
         builds = []
