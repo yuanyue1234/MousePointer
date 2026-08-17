@@ -477,3 +477,44 @@
 ### Git
 
 - Performance and UI commit: `354b76c` (`perf: speed up startup and streamline switching`).
+
+## 2026-08-17 - Version 2.3 Scheme Navigation And Preview Polish
+
+### Completed
+
+- Replaced the visible scheme ComboBox with a newest-first horizontal quick picker while retaining the hidden ComboBox as a compatibility state API.
+- Fixed first-load selection to choose the newest scheme and post-import selection to choose the newly imported scheme.
+- Compacted Scheme-page actions into one primary import command plus icon tools with tooltips.
+- Kept the live preview pane at 360px and added internal vertical scrolling for short windows.
+- Removed Resource-library list mode, mode switching, and the duplicate restore action; the library is now a responsive one-to-five-column grid sorted newest-first.
+- Removed the automatic-switch page's `保存中/已保存` status text while preserving debounced auto-save and visible error reporting.
+- Added `cursor_core.preview` and routed static `.cur` previews through proportional visible-content fitting with opaque GDI background removal.
+- Bumped the application version to 2.3.0 and built both release formats.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: passed, 34 tests run.
+- `git diff --check`: passed.
+- Offscreen visual checks passed at 1360x820 and 1024x700 for the Scheme picker, fixed preview pane, Resource grid, and clean automatic-switch header.
+- A real static `.cur` sample visually passed transparent-background and proportional-fit checks.
+- Both packaged `--runtime-check` runs exited 0 with app version 2.3.0, Python/PyInstaller, 7-Zip, and runtime writes all `OK`.
+- Packaged static cursor preview appeared without timeout: one-file 3678ms; fast-start 1703ms.
+- Fresh-data fast-start main window opened, accepted a normal close, exited 0, and left 0 processes. Recorded first-visible startup was 3.512s on this Windows 11 host; startup varies with Windows/antivirus cache.
+
+### Artifacts
+
+- `release-assets/鼠标指针配置生成器_绿色程序.exe`, 80,874,173 bytes.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 83,122,416 bytes.
+- One-file SHA256: `A2AD9F5F2A16B1EFE496FA797046857DFE630698719546EDCE319F3E6B30573A`.
+- Fast-start ZIP SHA256: `90F4CFAACC790C1859F1CCC077BCEA6066EE157A1969245FCF07BA0F3F9B868B`.
+
+### Pending
+
+- Manually verify the horizontal picker with a very large real scheme library and mixed Chinese/English long names.
+- Run the full system-level acceptance list on Windows 10 x64; Windows 11 packaging and launch passed.
+- Continue treating the fast-start directory build as the daily-use package. A WPF shell is still the 3.0 option if native startup and lower memory become hard requirements.
+
+### Git
+
+- UI workflow commit: `395d29e` (`feat: streamline scheme and resource navigation`).
