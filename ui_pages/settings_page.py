@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
+    BodyLabel,
     CaptionLabel,
     CardWidget,
     FluentIcon as FIF,
@@ -15,9 +16,11 @@ from qfluentwidgets import (
     LineEdit,
     PrimaryPushButton,
     PushButton,
+    ScrollArea,
     StrongBodyLabel,
     SubtitleLabel,
     SwitchButton,
+    ToolButton,
 )
 
 from .common import TaskSignal
@@ -43,91 +46,116 @@ class SettingsPage(QWidget):
         self.translate_text = translate_text
         self.english_enabled = english_enabled
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = ScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(26, 22, 26, 24)
         layout.setSpacing(16)
-        layout.addWidget(SubtitleLabel("设置"))
-        mission = CaptionLabel(self.backend.SOFTWARE_MISSION)
-        mission.setTextColor("#64748b", "#94a3b8")
-        layout.addWidget(mission)
-        version = CaptionLabel(f"版本：{self.backend.APP_VERSION}    当前提交：{self.backend.current_build_commit()}")
-        version.setTextColor("#64748b", "#94a3b8")
-        layout.addWidget(version)
+
+        header = QHBoxLayout()
+        header.addWidget(SubtitleLabel("设置"))
+        header.addStretch(1)
+        version = BodyLabel(f"版本 {self.backend.APP_VERSION}")
+        version.setTextColor("#475569", "#cbd5e1")
+        header.addWidget(version)
+        layout.addLayout(header)
 
         self.storage = LineEdit()
         self.storage.setText(str(self.backend.configured_storage_root()))
         storage_card = CardWidget()
-        row = QHBoxLayout(storage_card)
-        row.setContentsMargins(16, 14, 16, 14)
+        storage_layout = QVBoxLayout(storage_card)
+        storage_layout.setContentsMargins(18, 16, 18, 16)
+        storage_layout.setSpacing(12)
+        storage_layout.addWidget(StrongBodyLabel("鼠标文件位置"))
+        row = QHBoxLayout()
         row.setSpacing(10)
-        row.addWidget(StrongBodyLabel("鼠标文件存放位置"))
         row.addWidget(self.storage, 1)
-        pick = PushButton("选择")
+        pick = ToolButton()
+        pick.setIcon(FIF.FOLDER_ADD)
+        pick.setToolTip("选择文件夹")
+        pick.setFixedSize(40, 40)
         pick.clicked.connect(self.pickStorage)
         row.addWidget(pick)
-        open_storage = PushButton("打开文件夹")
+        open_storage = ToolButton()
+        open_storage.setIcon(FIF.FOLDER)
+        open_storage.setToolTip("打开文件夹")
+        open_storage.setFixedSize(40, 40)
         open_storage.clicked.connect(self.openStorageFolder)
         row.addWidget(open_storage)
+        storage_layout.addLayout(row)
         layout.addWidget(storage_card)
 
         switch_card = CardWidget()
         switch_layout = QVBoxLayout(switch_card)
-        switch_layout.setContentsMargins(16, 14, 16, 14)
-        switch_layout.setSpacing(12)
+        switch_layout.setContentsMargins(18, 16, 18, 16)
+        switch_layout.setSpacing(16)
+        switch_layout.addWidget(StrongBodyLabel("运行方式"))
         autostart_row = QHBoxLayout()
-        autostart_row.addWidget(StrongBodyLabel("自启动后台"))
+        autostart_row.addWidget(BodyLabel("开机后自动运行"))
+        autostart_row.addStretch(1)
         self.autostart = SwitchButton()
         self.autostart.setChecked(self.backend.auto_start_enabled())
         autostart_row.addWidget(self.autostart)
-        autostart_row.addStretch(1)
-        self.repairStartupButton = PushButton("修复自启动")
+        self.repairStartupButton = ToolButton()
         self.repairStartupButton.setIcon(FIF.SYNC)
+        self.repairStartupButton.setToolTip("修复自启动")
+        self.repairStartupButton.setFixedSize(36, 36)
         autostart_row.addWidget(self.repairStartupButton)
         self.autostartStatus = CaptionLabel("")
-        self.autostartStatus.setWordWrap(True)
-        self.autostartStatus.setTextColor("#64748b", "#94a3b8")
+        self.autostartStatus.hide()
 
         hide_row = QHBoxLayout()
-        hide_row.addWidget(StrongBodyLabel("隐藏任务栏"))
+        hide_row.addWidget(BodyLabel("隐藏任务栏图标"))
+        hide_row.addStretch(1)
         self.hideTaskbarIcon = SwitchButton()
         self.hideTaskbarIcon.setChecked(self.backend.hide_taskbar_icon_enabled())
         hide_row.addWidget(self.hideTaskbarIcon)
-        hide_row.addStretch(1)
-        hide_tip = CaptionLabel("开启后开机只保留后台进程；关闭窗口也不会显示托盘图标。")
-        hide_tip.setWordWrap(True)
-        hide_tip.setTextColor("#64748b", "#94a3b8")
 
         close_tray_row = QHBoxLayout()
-        close_tray_row.addWidget(StrongBodyLabel("关闭后驻留托盘"))
+        close_tray_row.addWidget(BodyLabel("关闭窗口后驻留托盘"))
+        close_tray_row.addStretch(1)
         self.closeToTray = SwitchButton()
         self.closeToTray.setChecked(self.backend.close_to_tray_enabled())
         close_tray_row.addWidget(self.closeToTray)
-        close_tray_row.addStretch(1)
-
-        assoc_row = QHBoxLayout()
-        assoc_row.addWidget(StrongBodyLabel("关联 .cur / .ani 打开方式"))
-        self.fileAssociation = SwitchButton()
-        self.fileAssociation.setChecked(self.backend.file_association_enabled())
-        assoc_row.addWidget(self.fileAssociation)
-        assoc_row.addStretch(1)
-        assoc_tip = CaptionLabel("开启后双击 .cur / .ani 会进入轻量预览窗口，而不是完整主界面。")
-        assoc_tip.setWordWrap(True)
-        assoc_tip.setTextColor("#64748b", "#94a3b8")
 
         english_row = QHBoxLayout()
-        english_row.addWidget(StrongBodyLabel("语言：英文"))
+        english_row.addWidget(BodyLabel("使用英文界面"))
+        english_row.addStretch(1)
         self.englishSwitch = SwitchButton()
         self.englishSwitch.setChecked(self.backend.load_settings().get("english_enabled", "false").lower() == "true")
         english_row.addWidget(self.englishSwitch)
-        english_row.addStretch(1)
         switch_layout.addLayout(autostart_row)
-        switch_layout.addWidget(self.autostartStatus)
-        switch_layout.addLayout(hide_row)
-        switch_layout.addWidget(hide_tip)
         switch_layout.addLayout(close_tray_row)
-        switch_layout.addLayout(assoc_row)
-        switch_layout.addWidget(assoc_tip)
+        switch_layout.addLayout(hide_row)
         switch_layout.addLayout(english_row)
+
+        association_card = CardWidget()
+        association_layout = QVBoxLayout(association_card)
+        association_layout.setContentsMargins(18, 16, 18, 16)
+        association_layout.setSpacing(16)
+        association_layout.addWidget(StrongBodyLabel("文件打开方式"))
+
+        assoc_row = QHBoxLayout()
+        assoc_row.addWidget(BodyLabel("双击 .cur / .ani 预览"))
+        assoc_row.addStretch(1)
+        self.fileAssociation = SwitchButton()
+        self.fileAssociation.setChecked(self.backend.file_association_enabled())
+        assoc_row.addWidget(self.fileAssociation)
+        association_layout.addLayout(assoc_row)
+
+        inf_assoc_row = QHBoxLayout()
+        inf_assoc_row.addWidget(BodyLabel("双击 .inf 导入方案"))
+        inf_assoc_row.addStretch(1)
+        self.infAssociation = SwitchButton()
+        self.infAssociation.setChecked(self.backend.inf_file_association_enabled())
+        inf_assoc_row.addWidget(self.infAssociation)
+        association_layout.addLayout(inf_assoc_row)
 
         save = PrimaryPushButton("保存设置")
         save.clicked.connect(self.save)
@@ -142,23 +170,25 @@ class SettingsPage(QWidget):
             tools.addWidget(button)
         tools.addStretch(1)
 
-        link_row = QHBoxLayout()
-        for text, url, icon in [
-            ("GitHub 源地址", self.backend.configured_github_url(), FIF.GITHUB),
-        ]:
-            btn = PushButton(text)
-            btn.setIcon(icon)
-            btn.clicked.connect(lambda _checked=False, u=url: self.open_url(u))
-            link_row.addWidget(btn)
-        link_row.addStretch(1)
         layout.addWidget(switch_card)
+        layout.addWidget(association_card)
         layout.addLayout(tools)
-        layout.addLayout(link_row)
+        github = ToolButton()
+        github.setIcon(FIF.GITHUB)
+        github.setToolTip("打开 GitHub")
+        github.setFixedSize(40, 40)
+        github.clicked.connect(lambda: self.open_url(self.backend.configured_github_url()))
+        tools.addWidget(github)
         layout.addStretch(1)
+
+        self.scroll.setWidget(content)
+        outer.addWidget(self.scroll)
 
         self.updateButton.clicked.connect(self.checkUpdates)
         self.shortcutButton.clicked.connect(self.createDesktopShortcut)
         self.repairStartupButton.clicked.connect(self.repairStartup)
+        self.fileAssociation.checkedChanged.connect(self.applyCursorAssociationQuick)
+        self.infAssociation.checkedChanged.connect(self.applyInfAssociationQuick)
         self.refreshStartupStatus()
 
     def showEvent(self, event):
@@ -192,9 +222,41 @@ class SettingsPage(QWidget):
 
     def refreshStartupStatus(self):
         try:
-            self.autostartStatus.setText(self.translate_text(self.backend.startup_status_text(), self.isEnglishEnabled()))
+            text = self.translate_text(self.backend.startup_status_text(), self.isEnglishEnabled())
+            self.autostartStatus.setText(text)
+            self.repairStartupButton.setToolTip(f"修复自启动\n{text}")
         except Exception as exc:
             self.autostartStatus.setText(f"自启动状态：检测失败（{exc}）")
+
+    def applyCursorAssociationQuick(self, checked: bool) -> None:
+        try:
+            self.backend.apply_cursor_file_association_setting(bool(checked))
+            InfoBar.success(
+                title="光标打开方式",
+                content="已关联 .cur / .ani" if checked else "已恢复原打开方式",
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=1800,
+                parent=self.window(),
+            )
+        except Exception as exc:
+            self.backend.log_error("修改光标文件关联失败", exc)
+            InfoBar.error(title="关联失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=4500, parent=self.window())
+
+    def applyInfAssociationQuick(self, checked: bool) -> None:
+        try:
+            self.backend.apply_inf_file_association_setting(bool(checked))
+            InfoBar.success(
+                title="INF 打开方式",
+                content="双击 INF 将导入鼠标方案" if checked else "已恢复原打开方式",
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=1800,
+                parent=self.window(),
+            )
+        except Exception as exc:
+            self.backend.log_error("修改 INF 文件关联失败", exc)
+            InfoBar.error(title="关联失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=4500, parent=self.window())
 
     def repairStartup(self):
         try:
@@ -216,9 +278,11 @@ class SettingsPage(QWidget):
             data[self.backend.CLOSE_TO_TRAY_KEY] = "1" if self.closeToTray.isChecked() else "0"
             data["english_enabled"] = "true" if self.englishSwitch.isChecked() else "false"
             data[self.backend.CURSOR_FILE_ASSOCIATION_KEY] = "1" if self.fileAssociation.isChecked() else "0"
+            data[self.backend.INF_FILE_ASSOCIATION_KEY] = "1" if self.infAssociation.isChecked() else "0"
             data.pop("close_tip_enabled", None)
             self.backend.save_settings(data)
             self.backend.apply_cursor_file_association_setting(self.fileAssociation.isChecked())
+            self.backend.apply_inf_file_association_setting(self.infAssociation.isChecked())
             self.backend.set_auto_start(self.autostart.isChecked())
             if hasattr(self.window(), "applyLanguage"):
                 self.window().applyLanguage()

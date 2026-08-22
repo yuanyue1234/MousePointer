@@ -55,24 +55,26 @@ class SwitchPage(QWidget):
         layout.addWidget(SubtitleLabel("自动切换"))
 
         status_text = QVBoxLayout()
-        status_text.setSpacing(2)
         self.modeStatus = StrongBodyLabel("自动切换已关闭")
         self.modeDetail = CaptionLabel("没有正在运行的规则")
-        self.modeDetail.setTextColor("#64748b", "#94a3b8")
+        self.modeDetail.hide()
         status_text.addWidget(self.modeStatus)
-        status_text.addWidget(self.modeDetail)
         layout.addLayout(status_text)
 
         self.modeSelector = SegmentedWidget()
         for mode, text in [("off", "关闭"), ("time", "定时"), ("timer", "间隔"), ("week", "每周"), ("input", "输入状态")]:
-            self.modeSelector.addItem(mode, text)
+            item = self.modeSelector.addItem(mode, text)
+            item.setFixedHeight(48)
+            item.setMinimumWidth(112)
         self.modeSelector.currentItemChanged.connect(self.onModeSelected)
+        self.modeSelector.setFixedHeight(48)
         layout.addWidget(self.modeSelector)
 
         self.modeCard = CardWidget()
         mode_card_layout = QVBoxLayout(self.modeCard)
         mode_card_layout.setContentsMargins(18, 16, 18, 16)
         mode_card_layout.setSpacing(0)
+        self.modeCard.setMinimumHeight(280)
         self.modeStack = QStackedWidget()
         self.modePages: dict[str, QWidget] = {}
 
@@ -84,8 +86,8 @@ class SwitchPage(QWidget):
         time_page = QWidget()
         time_layout = QGridLayout(time_page)
         time_layout.setContentsMargins(4, 4, 4, 4)
-        time_layout.setHorizontalSpacing(12)
-        time_layout.setVerticalSpacing(12)
+        time_layout.setHorizontalSpacing(16)
+        time_layout.setVerticalSpacing(18)
         self.lightTime = self.createTimeBox()
         self.lightScheme = self.createSchemeBox()
         self.darkTime = self.createTimeBox()
@@ -101,21 +103,22 @@ class SwitchPage(QWidget):
         timer_page = QWidget()
         timer_layout = QVBoxLayout(timer_page)
         timer_layout.setContentsMargins(4, 4, 4, 4)
-        timer_layout.setSpacing(10)
+        timer_layout.setSpacing(16)
         timer_header = QHBoxLayout()
         timer_header.addWidget(BodyLabel("间隔"))
         self.timerInterval = SpinBox()
         self.timerInterval.setRange(1, 86400)
         self.timerInterval.setValue(5)
-        self.timerInterval.setFixedWidth(88)
+        self.timerInterval.setFixedSize(104, 42)
         polish_spin_box(self.timerInterval)
         self.timerUnit = ComboBox()
-        self.timerUnit.setFixedWidth(82)
+        self.timerUnit.setFixedSize(96, 42)
         self.timerUnit.addItems(["秒", "分钟"])
         self.timerOrder = ComboBox()
-        self.timerOrder.setFixedWidth(88)
+        self.timerOrder.setFixedSize(104, 42)
         self.timerOrder.addItems(["顺序", "随机"])
         self.timerAllButton = CheckBox("全选")
+        self.timerAllButton.setMinimumHeight(40)
         self.timerSchemeButtons: dict[str, CheckBox] = {}
         self.timerSchemeGrid = QGridLayout()
         self.timerSchemeGrid.setHorizontalSpacing(8)
@@ -128,15 +131,14 @@ class SwitchPage(QWidget):
         timer_header.addStretch(1)
         timer_layout.addLayout(timer_header)
         self.timerSelectionStatus = CaptionLabel("")
-        self.timerSelectionStatus.setTextColor("#64748b", "#94a3b8")
-        timer_layout.addWidget(self.timerSelectionStatus)
+        self.timerSelectionStatus.hide()
         timer_layout.addLayout(self.timerSchemeGrid)
 
         week_page = QWidget()
         week_layout = QGridLayout(week_page)
         week_layout.setContentsMargins(4, 4, 4, 4)
-        week_layout.setHorizontalSpacing(12)
-        week_layout.setVerticalSpacing(10)
+        week_layout.setHorizontalSpacing(18)
+        week_layout.setVerticalSpacing(16)
         for index, day in enumerate(self.weekdays):
             combo = self.createSchemeBox()
             self.weekCombos[str(index)] = combo
@@ -148,8 +150,8 @@ class SwitchPage(QWidget):
         input_page = QWidget()
         input_layout = QGridLayout(input_page)
         input_layout.setContentsMargins(4, 4, 4, 4)
-        input_layout.setHorizontalSpacing(12)
-        input_layout.setVerticalSpacing(12)
+        input_layout.setHorizontalSpacing(18)
+        input_layout.setVerticalSpacing(18)
         for index, (key, label) in enumerate([("zh", "中文输入"), ("en", "英文输入"), ("upper", "大写锁定")]):
             combo = self.createSchemeBox(False)
             self.inputCombos[key] = combo
@@ -194,14 +196,14 @@ class SwitchPage(QWidget):
 
     def createTimeBox(self) -> EditableComboBox:
         box = EditableComboBox()
-        box.setMinimumWidth(120)
+        box.setMinimumSize(144, 42)
         box.addItems([f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 30)])
         box.setText("")
         return box
 
     def createSchemeBox(self, include_random: bool = True) -> ComboBox:
         box = ComboBox()
-        box.setMinimumWidth(150)
+        box.setMinimumSize(220, 42)
         box.addItem("")
         if include_random:
             box.addItem("随机方案", self.backend.RANDOM_SCHEME_VALUE)
@@ -253,6 +255,7 @@ class SwitchPage(QWidget):
             return
         for index, name in enumerate(names):
             button = CheckBox(name)
+            button.setMinimumHeight(40)
             button.setChecked(name in selected_set)
             button.clicked.connect(self.onTimerSchemeToggled)
             self.timerSchemeButtons[name] = button

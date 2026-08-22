@@ -19,11 +19,13 @@ APP_DATA = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorTheme
 CURSOR_BACKUP_FILE = APP_DATA / "cursor_backup.json"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
+INF_FILE_PROG_ID = "MousePointer.CursorSchemeInf"
 _update_setting: Callable[[str, str], None] | None = None
 _log_error: Callable[[str, BaseException | str], None] | None = None
 _load_settings: Callable[[], dict] | None = None
 _save_settings: Callable[[dict], None] | None = None
 _preview_cursor_command: Callable[[Path | None], str] | None = None
+_import_inf_command: Callable[[Path | None], str] | None = None
 
 
 def configure(
@@ -35,9 +37,10 @@ def configure(
     load_settings_func: Callable[[], dict] | None = None,
     save_settings_func: Callable[[dict], None] | None = None,
     preview_cursor_command_func: Callable[[Path | None], str] | None = None,
+    import_inf_command_func: Callable[[Path | None], str] | None = None,
 ) -> None:
     global APP_DATA, CURSOR_BACKUP_FILE
-    global _update_setting, _log_error, _load_settings, _save_settings, _preview_cursor_command
+    global _update_setting, _log_error, _load_settings, _save_settings, _preview_cursor_command, _import_inf_command
 
     if app_data is not None:
         APP_DATA = Path(app_data)
@@ -55,6 +58,8 @@ def configure(
         _save_settings = save_settings_func
     if preview_cursor_command_func is not None:
         _preview_cursor_command = preview_cursor_command_func
+    if import_inf_command_func is not None:
+        _import_inf_command = import_inf_command_func
 
 
 def default_cursor_path(role_or_reg) -> Path | None:
@@ -239,6 +244,13 @@ def preview_cursor_command(exe_path: Path | None = None) -> str:
     return f'{subprocess.list2cmdline([str(target), "--preview-cursor"])} "%1"'
 
 
+def import_inf_command(exe_path: Path | None = None) -> str:
+    if _import_inf_command:
+        return _import_inf_command(exe_path)
+    target = exe_path or Path(sys.executable)
+    return f'{subprocess.list2cmdline([str(target), "--import-inf"])} "%1"'
+
+
 def _classes_key(path: str, access: int = winreg.KEY_READ):
     return winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{path}", 0, access)
 
@@ -279,7 +291,7 @@ def read_machine_class_value(path: str, value_name: str = "") -> str:
 
 def default_icon_for_cursor_extension(ext: str, current_prog_id: str = "") -> str:
     for prog_id in (current_prog_id, read_machine_class_value(ext), read_class_value(ext)):
-        if not prog_id or prog_id in {CUR_FILE_PROG_ID, ANI_FILE_PROG_ID}:
+        if not prog_id or prog_id in {CUR_FILE_PROG_ID, ANI_FILE_PROG_ID, INF_FILE_PROG_ID}:
             continue
         icon_value = read_class_value(f"{prog_id}\\DefaultIcon") or read_machine_class_value(f"{prog_id}\\DefaultIcon")
         if icon_value:
@@ -383,3 +395,45 @@ def apply_cursor_file_association_setting(enabled: bool, exe_path: Path | None =
         register_cursor_file_associations(exe_path)
     else:
         unregister_cursor_file_associations()
+
+
+def register_inf_file_association(exe_path: Path | None = None) -> None:
+    data = _settings()
+    current = read_hkcu_class_value(".inf")
+    if current != INF_FILE_PROG_ID and "file_assoc_backup_inf" not in data:
+        data["file_assoc_backup_inf"] = current
+    if current != INF_FILE_PROG_ID and "file_assoc_backup_inf_icon" not in data:
+        data["file_assoc_backup_inf_icon"] = default_icon_for_cursor_extension(".inf", current)
+    write_hkcu_class_value(".inf", INF_FILE_PROG_ID)
+    write_hkcu_class_value(INF_FILE_PROG_ID, "Mouse Pointer Scheme INF File")
+    icon_value = str(data.get("file_assoc_backup_inf_icon", "") or default_icon_for_cursor_extension(".inf", current) or "")
+    if icon_value:
+        write_hkcu_class_value(f"{INF_FILE_PROG_ID}\\DefaultIcon", icon_value)
+    write_hkcu_class_value(f"{INF_FILE_PROG_ID}\\shell\\open\\command", import_inf_command(exe_path))
+    data["inf_file_association_enabled"] = "1"
+    _save(data)
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+
+
+def unregister_inf_file_association() -> None:
+    _restore_extension_association(".inf", INF_FILE_PROG_ID, "file_assoc_backup_inf")
+    delete_hkcu_class_tree(INF_FILE_PROG_ID)
+    data = _settings()
+    data["inf_file_association_enabled"] = "0"
+    data.pop("file_assoc_backup_inf", None)
+    data.pop("file_assoc_backup_inf_icon", None)
+    _save(data)
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+
+
+def apply_inf_file_association_setting(enabled: bool, exe_path: Path | None = None) -> None:
+    if enabled:
+        register_inf_file_association(exe_path)
+    else:
+        unregister_inf_file_association()

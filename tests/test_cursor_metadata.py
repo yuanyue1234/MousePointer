@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -12,6 +13,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cursor_core import switching as core_switching
+from cursor_core import windows as core_windows
 from cursor_core.cursors import cursor_kind_summary_text as core_cursor_kind_summary_text
 from cursor_core.exporter import write_cursor_inf as core_write_cursor_inf
 from cursor_core.exporter import write_zip_from_directory as core_write_zip_from_directory
@@ -39,6 +41,41 @@ except ModuleNotFoundError as exc:
 
 
 class CursorCorePureTests(unittest.TestCase):
+    def test_inf_file_association_command_opens_import_mode(self) -> None:
+        command = core_windows.import_inf_command(Path(r"C:\Tools\Mouse.exe"))
+        self.assertIn("--import-inf", command)
+        self.assertIn('"%1"', command)
+
+    def test_inf_file_association_preserves_and_restores_previous_handler(self) -> None:
+        settings: dict[str, str] = {}
+        writes: list[tuple[str, str]] = []
+        deleted: list[str] = []
+        core_windows.configure(
+            load_settings_func=lambda: settings,
+            save_settings_func=lambda data: settings.update(data),
+            import_inf_command_func=lambda _path: '"Mouse.exe" --import-inf "%1"',
+        )
+        with (
+            mock.patch.object(core_windows, "read_hkcu_class_value", return_value="inffile"),
+            mock.patch.object(core_windows, "default_icon_for_cursor_extension", return_value="shell32.dll,1"),
+            mock.patch.object(core_windows, "write_hkcu_class_value", side_effect=lambda path, value, value_name="": writes.append((path, value))),
+            mock.patch.object(core_windows, "delete_hkcu_class_tree", side_effect=deleted.append),
+        ):
+            core_windows.register_inf_file_association(Path("Mouse.exe"))
+        self.assertEqual(settings["file_assoc_backup_inf"], "inffile")
+        self.assertEqual(settings["inf_file_association_enabled"], "1")
+        self.assertIn((".inf", core_windows.INF_FILE_PROG_ID), writes)
+        self.assertTrue(any(path.endswith(r"shell\open\command") and "--import-inf" in value for path, value in writes))
+
+        with (
+            mock.patch.object(core_windows, "read_hkcu_class_value", return_value=core_windows.INF_FILE_PROG_ID),
+            mock.patch.object(core_windows, "write_hkcu_class_value", side_effect=lambda path, value, value_name="": writes.append((path, value))),
+            mock.patch.object(core_windows, "delete_hkcu_class_tree", side_effect=deleted.append),
+        ):
+            core_windows.unregister_inf_file_association()
+        self.assertEqual(settings["inf_file_association_enabled"], "0")
+        self.assertIn(core_windows.INF_FILE_PROG_ID, deleted)
+
     def test_core_matching_covers_ambiguous_english_and_chinese_roles(self) -> None:
         cases = {
             "hand.cur": "Hand",
@@ -285,6 +322,9 @@ class CursorMetadataTests(unittest.TestCase):
                 page.refreshSchemes()
                 self.assertEqual(page.schemeBox.currentText(), "Newest")
                 self.assertEqual(list(page.schemeButtons), ["Newest", "Older"])
+                self.assertTrue(all(not button.text() for button in page.schemeButtons.values()))
+                self.assertGreaterEqual(page.schemeScroll.height(), 70)
+                self.assertGreaterEqual(page.rightPane.minimumWidth(), 400)
                 self.assertTrue(page.schemeBox.isHidden())
                 self.assertEqual(page.currentSchemeName.text(), "Newest")
             finally:
@@ -305,10 +345,14 @@ class CursorMetadataTests(unittest.TestCase):
             backend.WEEK_SCHEDULE_FILE.write_text("{}", encoding="utf-8")
             folder = backend.SCHEME_LIBRARY / "Grid Scheme"
             folder.mkdir(parents=True)
-            Image.new("RGBA", (8, 8), (20, 40, 60, 255)).save(folder / "arrow.png")
+            files = {}
+            for role in backend.CURSOR_ROLES:
+                file_name = f"{role.file_stem}.png"
+                Image.new("RGBA", (8, 8), (20, 40, 60, 255)).save(folder / file_name)
+                files[role.reg_name] = file_name
             backend.write_json_atomic(folder / "scheme.json", {
                 "name": "Grid Scheme",
-                "files": {"Arrow": "arrow.png"},
+                "files": files,
             })
             page = SchemePage(backend)
             resource = None
@@ -329,8 +373,13 @@ class CursorMetadataTests(unittest.TestCase):
                 resource.render()
                 self.assertIsInstance(resource.cards, QGridLayout)
                 self.assertFalse(hasattr(resource, "gridButton"))
+                self.assertEqual(len(resource.previewQueue), len(backend.CURSOR_ROLES))
+                self.assertGreaterEqual(resource.resourceCardHeight(), 280)
+                self.assertTrue(hasattr(resource, "previewSizeSlider"))
                 switch = SwitchPage(backend, page)
                 self.assertFalse(hasattr(switch, "saveStatus"))
+                self.assertGreaterEqual(switch.modeSelector.height(), 48)
+                self.assertGreaterEqual(switch.lightScheme.minimumHeight(), 42)
             finally:
                 if switch:
                     switch.deleteLater()
@@ -352,6 +401,13 @@ class CursorMetadataTests(unittest.TestCase):
             self.assertEqual(builds, [page])
         finally:
             page.deleteLater()
+
+    def test_import_inf_argument_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "theme.inf"
+            path.write_text("[Version]", encoding="ascii")
+            with mock.patch.object(sys, "argv", ["main.py", "--import-inf", str(path)]):
+                self.assertEqual(backend.command_path("--import-inf"), path)
 
     def test_close_runtime_mode_exits_when_no_background_work_exists(self) -> None:
         self.assertEqual(close_runtime_mode(False, False, False), "")

@@ -89,7 +89,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 PORTABLE_EXE_NAME = "鼠标指针配置生成器_绿色程序.exe"
@@ -97,9 +97,11 @@ INSTALLER_EXE_NAME = "鼠标指针配置生成器_安装程序.exe"
 PORTABLE_RELEASE_ASSET_NAME = "MousePointer_Portable.exe"
 INSTALLER_RELEASE_ASSET_NAME = "MousePointer_Installer.exe"
 CURSOR_FILE_ASSOCIATION_KEY = "cursor_file_association_enabled"
+INF_FILE_ASSOCIATION_KEY = "inf_file_association_enabled"
 CLOSE_TO_TRAY_KEY = "close_to_tray"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
+INF_FILE_PROG_ID = "MousePointer.CursorSchemeInf"
 _STARTUP_TIMING: dict[str, float] = {}
 DEFAULT_SCHEME_NAMES = ["01方案", "02方案"]
 DEFAULT_ARCHIVE_KEYWORDS = ["小垚", "鼠鼠"]
@@ -261,6 +263,10 @@ def file_association_enabled() -> bool:
     return setting_enabled(CURSOR_FILE_ASSOCIATION_KEY, default=True)
 
 
+def inf_file_association_enabled() -> bool:
+    return setting_enabled(INF_FILE_ASSOCIATION_KEY, default=False)
+
+
 def english_ui_enabled() -> bool:
     return setting_enabled("english_enabled", False)
 
@@ -347,6 +353,11 @@ def configured_github_url() -> str:
 def preview_cursor_command(exe_path: Path | None = None) -> str:
     target = exe_path or Path(sys.executable if IS_FROZEN else Path(__file__).resolve())
     return f'{subprocess.list2cmdline([str(target), "--preview-cursor"])} "%1"'
+
+
+def import_inf_command(exe_path: Path | None = None) -> str:
+    target = exe_path or Path(sys.executable if IS_FROZEN else Path(__file__).resolve())
+    return f'{subprocess.list2cmdline([str(target), "--import-inf"])} "%1"'
 
 
 def scheme_order_value(path: Path) -> float:
@@ -1209,7 +1220,7 @@ def clear_gui_command_state() -> None:
         pass
 
 
-def notify_existing_gui(command: str = "show") -> bool:
+def notify_existing_gui(command: str = "show", path: Path | None = None) -> bool:
     try:
         state = json.loads(gui_command_state_path().read_text(encoding="utf-8"))
         pid = int(state.get("pid") or 0)
@@ -1220,7 +1231,10 @@ def notify_existing_gui(command: str = "show") -> bool:
             clear_gui_command_state()
             remove_pid_file(APP_DATA / "gui.pid")
             return False
-        payload = json.dumps({"token": token, "command": command}, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(
+            {"token": token, "command": command, "path": str(path) if path else ""},
+            ensure_ascii=False,
+        ).encode("utf-8")
         with socket.create_connection(("127.0.0.1", port), timeout=0.5) as client:
             client.sendall(payload)
         return True
@@ -1414,6 +1428,17 @@ def validate_time(at: str) -> None:
     datetime.strptime(at, "%H:%M")
 
 
+def command_path(flag: str) -> Path | None:
+    try:
+        index = sys.argv.index(flag)
+    except ValueError:
+        return None
+    if index + 1 >= len(sys.argv):
+        return None
+    path = Path(sys.argv[index + 1]).expanduser()
+    return path if path.exists() else None
+
+
 def main() -> None:
     startup_timing_reset()
     startup_timing_mark("startup.args")
@@ -1470,11 +1495,15 @@ def main() -> None:
     if "--uninstall" in sys.argv or (IS_FROZEN and is_uninstaller_executable(exe_name)):
         uninstall_application()
         return
+    inf_target = command_path("--import-inf")
     try:
         if file_association_enabled():
             apply_cursor_file_association_setting(True)
+        if inf_file_association_enabled():
+            apply_inf_file_association_setting(True)
         startup_timing_mark("startup.settings")
-        if notify_existing_gui("show"):
+        command = "import_inf" if inf_target else "show"
+        if notify_existing_gui(command, inf_target):
             return
         startup_timing_mark("startup.single_instance")
         terminate_background_process()
@@ -1482,7 +1511,7 @@ def main() -> None:
         startup_timing_mark("startup.stop_background")
         import fluent_ui
         startup_timing_mark("startup.imports")
-        fluent_ui.run_app(sys.modules[__name__])
+        fluent_ui.run_app(sys.modules[__name__], import_inf_path=inf_target)
         return
     except Exception as exc:
         log_error("启动 Fluent 界面失败", exc)
@@ -1830,6 +1859,11 @@ def install_application() -> None:
             register_cursor_file_associations(main_exe)
         except Exception as exc:
             log_error("写入文件关联失败", exc)
+    if inf_file_association_enabled():
+        try:
+            register_inf_file_association(main_exe)
+        except Exception as exc:
+            log_error("写入 INF 文件关联失败", exc)
     native_message("安装完成", f"{APP_NAME} 已安装到：\n{INSTALL_ROOT}\n\n桌面和开始菜单快捷方式已创建。")
 
 
@@ -1872,6 +1906,7 @@ def uninstall_application() -> None:
     choice = ask_uninstall_choice()
     try:
         unregister_cursor_file_associations()
+        unregister_inf_file_association()
         set_auto_start(False)
         terminate_background_process()
         remove_app_shortcuts()
@@ -1925,6 +1960,7 @@ def _sync_windows_core() -> None:
         load_settings_func=load_settings,
         save_settings_func=save_settings,
         preview_cursor_command_func=preview_cursor_command,
+        import_inf_command_func=import_inf_command,
     )
 
 
@@ -2101,6 +2137,21 @@ def unregister_cursor_file_associations() -> None:
 def apply_cursor_file_association_setting(enabled: bool, exe_path: Path | None = None) -> None:
     _sync_windows_core()
     core_windows.apply_cursor_file_association_setting(enabled, exe_path)
+
+
+def register_inf_file_association(exe_path: Path | None = None) -> None:
+    _sync_windows_core()
+    core_windows.register_inf_file_association(exe_path)
+
+
+def unregister_inf_file_association() -> None:
+    _sync_windows_core()
+    core_windows.unregister_inf_file_association()
+
+
+def apply_inf_file_association_setting(enabled: bool, exe_path: Path | None = None) -> None:
+    _sync_windows_core()
+    core_windows.apply_inf_file_association_setting(enabled, exe_path)
 
 
 def scheme_manifest(theme: str) -> tuple[Path, dict[str, str]]:

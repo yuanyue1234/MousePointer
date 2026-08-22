@@ -14,8 +14,10 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     ScrollArea,
+    Slider,
     StrongBodyLabel,
     SubtitleLabel,
+    ToolButton,
 )
 
 
@@ -50,6 +52,13 @@ class ResourcePage(QWidget):
         self.previewQueue: list[tuple[int, object, Path, int, object]] = []
         self.previewGeneration = 0
         self.previewBatchScheduled = False
+        try:
+            self.previewSize = max(38, min(64, int(self.backend.load_settings().get("resource_preview_size", "48"))))
+        except (TypeError, ValueError):
+            self.previewSize = 48
+        self.previewResizeTimer = QTimer(self)
+        self.previewResizeTimer.setSingleShot(True)
+        self.previewResizeTimer.timeout.connect(self.applyPreviewSizeChange)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -81,6 +90,23 @@ class ResourcePage(QWidget):
         row.addWidget(self.importFolderButton)
         row.addWidget(self.refresh)
         row.addStretch(1)
+        self.previewSmallerButton = ToolButton()
+        self.previewSmallerButton.setIcon(FIF.ZOOM_OUT)
+        self.previewSmallerButton.setToolTip("缩小资源卡片")
+        self.previewSmallerButton.setFixedSize(38, 38)
+        self.previewSizeSlider = Slider(Qt.Horizontal)
+        self.previewSizeSlider.setRange(38, 64)
+        self.previewSizeSlider.setSingleStep(2)
+        self.previewSizeSlider.setValue(self.previewSize)
+        self.previewSizeSlider.setFixedWidth(150)
+        self.previewSizeSlider.setToolTip("拖动调整资源预览大小")
+        self.previewLargerButton = ToolButton()
+        self.previewLargerButton.setIcon(FIF.ZOOM_IN)
+        self.previewLargerButton.setToolTip("放大资源卡片")
+        self.previewLargerButton.setFixedSize(38, 38)
+        row.addWidget(self.previewSmallerButton)
+        row.addWidget(self.previewSizeSlider)
+        row.addWidget(self.previewLargerButton)
         layout.addLayout(row)
 
         self.dropArea = self.drop_area_cls("拖入压缩包、安装器或文件夹添加到资源库")
@@ -91,16 +117,15 @@ class ResourcePage(QWidget):
         self.container.setStyleSheet("background: transparent;")
         self.cards = QGridLayout(self.container)
         self.cards.setSpacing(12)
-        scroll = ScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        scroll.setWidget(self.container)
-        layout.addWidget(scroll, 1)
+        self.cardScroll = ScrollArea()
+        self.cardScroll.setWidgetResizable(True)
+        self.cardScroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        self.cardScroll.setWidget(self.container)
+        layout.addWidget(self.cardScroll, 1)
 
         action_bar = QHBoxLayout()
         action_bar.setContentsMargins(0, 2, 0, 0)
-        self.selectionStatus = CaptionLabel("未选择方案")
-        self.selectionStatus.setTextColor("#64748b", "#94a3b8")
+        self.selectionStatus = BodyLabel("未选择方案")
         self.applySelectedButton = PrimaryPushButton("应用")
         self.applySelectedButton.setIcon(FIF.ACCEPT)
         self.applySelectedButton.setMinimumWidth(112)
@@ -121,6 +146,9 @@ class ResourcePage(QWidget):
         self.refresh.clicked.connect(self.render)
         self.applySelectedButton.clicked.connect(self.applySelectedResource)
         self.deleteSelectedButton.clicked.connect(self.deleteSelectedResources)
+        self.previewSmallerButton.clicked.connect(lambda: self.changePreviewSize(-4))
+        self.previewLargerButton.clicked.connect(lambda: self.changePreviewSize(4))
+        self.previewSizeSlider.valueChanged.connect(self.onPreviewSizeChanged)
         self.loadedOnce = False
         self.cards.addWidget(CaptionLabel("进入资源库页面后再加载资源预览。"))
         self.updateSelectionControls()
@@ -132,8 +160,25 @@ class ResourcePage(QWidget):
             QTimer.singleShot(0, self.render)
 
     def resourceGridColumns(self) -> int:
-        width = self.scroll.viewport().width() if hasattr(self.scroll, "viewport") else self.width()
-        return max(1, min(5, width // 250))
+        width = self.cardScroll.viewport().width() if hasattr(self.cardScroll, "viewport") else self.width()
+        return max(1, min(4, width // (self.resourceCardWidth() + 12)))
+
+    def resourceCardWidth(self) -> int:
+        return max(310, self.previewSize * 5 + 60)
+
+    def resourceCardHeight(self) -> int:
+        return 88 + self.previewSize * 4 + 24
+
+    def changePreviewSize(self, delta: int) -> None:
+        self.previewSizeSlider.setValue(max(38, min(64, self.previewSizeSlider.value() + delta)))
+
+    def onPreviewSizeChanged(self, value: int) -> None:
+        self.previewSize = max(38, min(64, int(value)))
+        self.previewResizeTimer.start(100)
+
+    def applyPreviewSizeChange(self) -> None:
+        self.backend.update_setting("resource_preview_size", str(self.previewSize))
+        self.render()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -185,8 +230,8 @@ class ResourcePage(QWidget):
             card = QWidget()
             card.setObjectName("resourceCard")
             card.setCursor(Qt.PointingHandCursor)
-            card.setMinimumWidth(220)
-            card.setFixedHeight(206)
+            card.setMinimumWidth(self.resourceCardWidth())
+            card.setFixedHeight(self.resourceCardHeight())
             card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             self.cardWidgets[name] = card
             layout = QVBoxLayout(card)
@@ -197,39 +242,56 @@ class ResourcePage(QWidget):
             title_row = QHBoxLayout()
             title_row.setContentsMargins(0, 0, 0, 0)
             title_row.setSpacing(8)
-            title_row.addWidget(StrongBodyLabel(name))
+            title_label = StrongBodyLabel(name)
+            title_label.setToolTip(name)
+            title_label.setMinimumWidth(0)
+            title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            title_row.addWidget(title_label, 1)
             scheme_dir, manifest = self.backend.scheme_manifest_data(name)
             files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
             summary = self.cursor_summary_text(scheme_dir, files)
             summary_label = QLabel()
             self.style_summary_chip(summary_label, "资源包" if self.backend.scheme_is_resource_only(name) else summary)
             title_row.addWidget(summary_label)
-            title_row.addStretch(1)
             text.addLayout(title_row)
             extras = manifest.get("extras", []) if isinstance(manifest, dict) else []
             count_text = f"{len(extras)} 个资源，无映射" if self.backend.scheme_is_resource_only(name) else f"{len(files)} 个鼠标状态"
-            text.addWidget(CaptionLabel(count_text))
+            card.setToolTip(f"{name}\n{count_text}")
             layout.addLayout(text)
             preview_grid = QGridLayout()
             preview_grid.setHorizontalSpacing(6)
             preview_grid.setVerticalSpacing(6)
-            columns = 3
+            columns = 5
             preview_grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-            shown_index = 0
+            preview_items: list[tuple[Path, object | None]] = []
+            mapped_paths: set[Path] = set()
             for role in self.backend.CURSOR_ROLES:
-                if shown_index >= 6:
-                    break
                 file_name = files.get(role.reg_name)
                 if not file_name:
                     continue
                 path = scheme_dir / file_name
                 if not path.exists():
                     continue
-                preview = self.cursor_preview_cls(42)
-                preview.setToolTip(role.label)
+                preview_items.append((path, role))
+                try:
+                    mapped_paths.add(path.resolve())
+                except OSError:
+                    pass
+            for file_name in extras:
+                path = scheme_dir / file_name
+                if not path.exists():
+                    continue
+                try:
+                    if path.resolve() in mapped_paths:
+                        continue
+                except OSError:
+                    pass
+                preview_items.append((path, None))
+            for shown_index, (path, role) in enumerate(preview_items[:20]):
+                preview = self.cursor_preview_cls(self.previewSize)
+                preview.setToolTip(role.label if role else path.name)
                 preview_grid.addWidget(preview, shown_index // columns, shown_index % columns)
-                self.previewQueue.append((generation, preview, path, 38, role))
-                shown_index += 1
+                self.previewQueue.append((generation, preview, path, max(34, self.previewSize - 4), role))
             layout.addLayout(preview_grid, 1)
             card.mousePressEvent = self.resourceCardPressHandler(name)
             self.updateResourceCardStyle(name)
@@ -249,7 +311,7 @@ class ResourcePage(QWidget):
     def renderPreviewBatch(self) -> None:
         self.previewBatchScheduled = False
         rendered = 0
-        while self.previewQueue and rendered < 4:
+        while self.previewQueue and rendered < 6:
             generation, preview, path, size, role = self.previewQueue.pop(0)
             if generation != self.previewGeneration:
                 continue

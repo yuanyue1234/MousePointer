@@ -65,6 +65,7 @@ def close_runtime_mode(has_automation: bool, close_to_tray: bool, hide_taskbar_i
 
 class GuiCommandBridge(QObject):
     showRequested = Signal()
+    importInfRequested = Signal(str)
 
 
 class MousePointerFluentWindow(FluentWindow):
@@ -334,6 +335,22 @@ class MousePointerFluentWindow(FluentWindow):
         self.centerOnScreen()
         self.forceWindowVisible()
 
+    def importInfPath(self, raw_path: str) -> None:
+        path = Path(raw_path).expanduser()
+        if not path.exists() or path.suffix.lower() != ".inf":
+            InfoBar.error(
+                title="无法导入 INF",
+                content="INF 文件不存在或格式不正确。",
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=4000,
+                parent=self,
+            )
+            return
+        self.forceWindowVisible()
+        self.switchTo(self.schemePage)
+        self.schemePage.importPackagesAsync([path.parent], title="正在导入 INF 方案")
+
     def startCommandServer(self, bridge: GuiCommandBridge):
         token = os.urandom(16).hex()
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -358,8 +375,12 @@ class MousePointerFluentWindow(FluentWindow):
                         payload = json.loads(conn.recv(2048).decode("utf-8", "ignore"))
                     except Exception:
                         continue
-                    if payload.get("token") == token and payload.get("command") == "show":
+                    if payload.get("token") != token:
+                        continue
+                    if payload.get("command") == "show":
                         bridge.showRequested.emit()
+                    elif payload.get("command") == "import_inf":
+                        bridge.importInfRequested.emit(str(payload.get("path") or ""))
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -611,7 +632,7 @@ def run_cursor_preview_app(backend, path: Path) -> None:
     app.exec()
 
 
-def run_app(backend, start_hidden: bool = False) -> None:
+def run_app(backend, start_hidden: bool = False, import_inf_path: Path | None = None) -> None:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     backend.startup_timing_mark("startup.qt_ready")
     app = QApplication.instance() or QApplication(sys.argv)
@@ -631,6 +652,7 @@ def run_app(backend, start_hidden: bool = False) -> None:
     bridge = GuiCommandBridge()
     window.commandBridge = bridge
     bridge.showRequested.connect(window.openFromTray)
+    bridge.importInfRequested.connect(window.importInfPath)
     window.startCommandServer(bridge)
 
     def cleanup():
@@ -655,5 +677,7 @@ def run_app(backend, start_hidden: bool = False) -> None:
         backend.startup_timing_mark("startup.first_window_visible")
         backend.startup_timing_flush()
         QTimer.singleShot(0, window.finishStartupLoad)
+        if import_inf_path:
+            QTimer.singleShot(120, lambda path=str(import_inf_path): window.importInfPath(path))
         QTimer.singleShot(1200, window.createTrayIcon)
     app.exec()

@@ -45,9 +45,8 @@ class DropArea(CardWidget):
         layout.setContentsMargins(16, 14, 16, 14)
         self.title = StrongBodyLabel(text)
         self.tip = CaptionLabel("支持拖入 .cur / .ani / 图片 / zip / rar / 7z / exe")
-        self.tip.setTextColor("#64748b", "#94a3b8")
+        self.tip.hide()
         layout.addWidget(self.title)
-        layout.addWidget(self.tip)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -237,7 +236,7 @@ class ReplacementDropArea(QWidget):
 class PreviewPane(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(260, 260)
+        self.setMinimumSize(220, 220)
         self.setMouseTracking(True)
         self.setCursor(Qt.BlankCursor)
         self.pixmap = QPixmap()

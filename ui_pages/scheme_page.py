@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QBoxLayout,
     QDialog,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -41,6 +42,7 @@ from qfluentwidgets import (
 )
 
 from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS
+from cursor_core.preview import fit_alpha_to_canvas
 
 from .common import TaskSignal
 from .i18n import set_translated_text as default_set_translated_text
@@ -104,6 +106,10 @@ class SchemePage(QWidget):
         self.animationFrames: list[QPixmap] = []
         self.animationIndex = 0
         self.animationPixmapCache: OrderedDict[tuple[str, int, int, int], list[QPixmap]] = OrderedDict()
+        self.schemeIconGeneration = 0
+        self.schemeIconQueue: list[tuple[int, str, object, Path | None]] = []
+        self.schemeIconBatchScheduled = False
+        self.schemeIconCache: OrderedDict[tuple[str, int, int], QPixmap] = OrderedDict()
         self.loadingScheme = False
         self.importSkipped: list[str] = []
         self.importFailed: list[str] = []
@@ -117,37 +123,35 @@ class SchemePage(QWidget):
         self.sizeApplyTimer = QTimer(self)
         self.sizeApplyTimer.setSingleShot(True)
         self.sizeApplyTimer.timeout.connect(self.applyCurrentCursorSize)
+        self.splitterSaveTimer = QTimer(self)
+        self.splitterSaveTimer.setSingleShot(True)
+        self.splitterSaveTimer.timeout.connect(self.persistPreviewWidth)
 
         root = QBoxLayout(QBoxLayout.LeftToRight, self)
         self.rootLayout = root
         root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(18)
+        root.setSpacing(0)
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(10)
+        self.splitter.setStyleSheet("QSplitter::handle { background: transparent; } QSplitter::handle:hover { background: #dbeafe; border-radius: 4px; }")
+        root.addWidget(self.splitter)
 
         left = QWidget()
         self.leftPane = left
-        left.setMinimumWidth(320)
+        left.setMinimumWidth(400)
         left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(12)
 
         header = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title_box.addWidget(SubtitleLabel("鼠标方案"))
-        title_box.addWidget(CaptionLabel("选择、导入、预览并应用鼠标指针方案"))
-        header.addLayout(title_box)
+        header.addWidget(SubtitleLabel("鼠标方案"))
         header.addStretch(1)
-        current_box = QVBoxLayout()
-        current_box.setSpacing(2)
-        current_caption = CaptionLabel("当前方案")
-        current_caption.setAlignment(Qt.AlignRight)
         self.currentSchemeName = StrongBodyLabel("暂无方案")
         self.currentSchemeName.setAlignment(Qt.AlignRight)
         self.currentSchemeName.setMaximumWidth(320)
-        current_box.addWidget(current_caption)
-        current_box.addWidget(self.currentSchemeName)
-        header.addLayout(current_box)
+        header.addWidget(self.currentSchemeName)
         left_layout.addLayout(header)
 
         self.schemeBox = ComboBox(left)
@@ -157,18 +161,17 @@ class SchemePage(QWidget):
         self.schemePicker = QWidget()
         picker_layout = QHBoxLayout(self.schemePicker)
         picker_layout.setContentsMargins(0, 0, 0, 0)
-        picker_layout.setSpacing(8)
-        picker_layout.addWidget(CaptionLabel("最近方案"))
+        picker_layout.setSpacing(10)
         self.schemePreviousButton = ToolButton()
         self.schemePreviousButton.setIcon(FIF.PAGE_LEFT)
         self.schemePreviousButton.setToolTip("向前查看更多方案")
-        self.schemePreviousButton.setFixedSize(34, 34)
+        self.schemePreviousButton.setFixedSize(42, 64)
         self.schemeNextButton = ToolButton()
         self.schemeNextButton.setIcon(FIF.PAGE_RIGHT)
         self.schemeNextButton.setToolTip("向后查看更多方案")
-        self.schemeNextButton.setFixedSize(34, 34)
+        self.schemeNextButton.setFixedSize(42, 64)
         self.schemeScroll = ScrollArea()
-        self.schemeScroll.setFixedHeight(46)
+        self.schemeScroll.setFixedHeight(76)
         self.schemeScroll.setWidgetResizable(False)
         self.schemeScroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.schemeScroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -176,8 +179,8 @@ class SchemePage(QWidget):
         self.schemePickerWidget = QWidget()
         self.schemePickerWidget.setStyleSheet("background: transparent;")
         self.schemeButtonLayout = QHBoxLayout(self.schemePickerWidget)
-        self.schemeButtonLayout.setContentsMargins(0, 2, 0, 2)
-        self.schemeButtonLayout.setSpacing(8)
+        self.schemeButtonLayout.setContentsMargins(0, 4, 0, 4)
+        self.schemeButtonLayout.setSpacing(10)
         self.schemeButtonLayout.setAlignment(Qt.AlignLeft)
         self.schemeScroll.setWidget(self.schemePickerWidget)
         picker_layout.addWidget(self.schemePreviousButton)
@@ -188,26 +191,24 @@ class SchemePage(QWidget):
         left_layout.addWidget(self.schemePicker)
 
         toolbar = QHBoxLayout()
-        self.newButton = PushButton("新建")
+        toolbar.setSpacing(8)
+        self.newButton = ToolButton()
         self.newButton.setIcon(FIF.ADD)
+        self.newButton.setToolTip("新建方案")
         self.renameButton = ToolButton()
         self.renameButton.setIcon(FIF.EDIT)
         self.renameButton.setToolTip("重命名当前方案")
         self.deleteButton = ToolButton()
         self.deleteButton.setIcon(FIF.DELETE)
         self.deleteButton.setToolTip("删除当前方案")
-        self.importButton = PrimaryPushButton("导入")
+        self.importButton = ToolButton()
         self.importButton.setIcon(FIF.DOWNLOAD)
         self.importButton.setToolTip("导入压缩包、安装器或光标文件")
         self.importFolderButton = ToolButton()
         self.importFolderButton.setIcon(FIF.FOLDER)
         self.importFolderButton.setToolTip("导入文件夹")
-        self.exportPreviewButton = ToolButton()
-        self.exportPreviewButton.setIcon(FIF.PHOTO)
-        self.exportPreviewButton.setToolTip("导出方案截图")
-        for button in [self.renameButton, self.deleteButton, self.importFolderButton, self.exportPreviewButton]:
-            button.setFixedSize(34, 34)
-        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton, self.exportPreviewButton]:
+        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton]:
+            button.setFixedSize(42, 42)
             toolbar.addWidget(button)
         toolbar.addStretch(1)
         left_layout.addLayout(toolbar)
@@ -217,9 +218,6 @@ class SchemePage(QWidget):
         empty_layout.setContentsMargins(16, 14, 16, 14)
         empty_layout.setSpacing(10)
         empty_title = StrongBodyLabel("拖入 zip/rar/7z/exe 或文件夹开始导入鼠标方案")
-        empty_tip = CaptionLabel("导入后会告诉你哪些是可直接应用的方案，哪些只是资源包。")
-        empty_tip.setWordWrap(True)
-        empty_tip.setTextColor("#64748b", "#94a3b8")
         empty_actions = QHBoxLayout()
         self.emptyImportButton = PrimaryPushButton("导入压缩包")
         self.emptyImportButton.setIcon(FIF.DOWNLOAD)
@@ -232,8 +230,6 @@ class SchemePage(QWidget):
         empty_actions.addWidget(self.emptyOnlineLibraryButton)
         empty_actions.addStretch(1)
         empty_layout.addWidget(empty_title)
-        empty_layout.addWidget(empty_tip)
-        empty_layout.addWidget(CaptionLabel("打开在线资源库下载更多鼠标方案。"))
         empty_layout.addLayout(empty_actions)
         left_layout.addWidget(self.emptyGuide)
 
@@ -277,12 +273,14 @@ class SchemePage(QWidget):
         extra_layout.setSpacing(8)
         extra_header = QHBoxLayout()
         self.extraTitle = StrongBodyLabel("替换鼠标指针")
-        self.extraAddButton = PushButton("添加资源")
+        self.extraAddButton = ToolButton()
         self.extraAddButton.setIcon(FIF.ADD)
-        self.extraAddButton.setMinimumWidth(118)
-        self.extraClearButton = PushButton("清空资源")
+        self.extraAddButton.setToolTip("添加替换资源")
+        self.extraAddButton.setFixedSize(38, 38)
+        self.extraClearButton = ToolButton()
         self.extraClearButton.setIcon(FIF.DELETE)
-        self.extraClearButton.setMinimumWidth(118)
+        self.extraClearButton.setToolTip("清空替换资源")
+        self.extraClearButton.setFixedSize(38, 38)
         extra_header.addWidget(self.extraTitle)
         extra_header.addStretch(1)
         extra_header.addWidget(self.extraAddButton)
@@ -304,8 +302,9 @@ class SchemePage(QWidget):
 
         right = CardWidget()
         self.rightPane = right
-        right.setFixedWidth(360)
-        right.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        right.setMinimumWidth(400)
+        right.setMaximumWidth(640)
+        right.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         right_shell_layout = QVBoxLayout(right)
         right_shell_layout.setContentsMargins(0, 0, 0, 0)
         right_shell_layout.setSpacing(0)
@@ -316,78 +315,88 @@ class SchemePage(QWidget):
         right_content = QWidget()
         right_content.setStyleSheet("background: transparent;")
         right_layout = QVBoxLayout(right_content)
-        right_layout.setContentsMargins(18, 18, 18, 18)
-        right_layout.setSpacing(12)
+        right_layout.setContentsMargins(18, 16, 18, 18)
+        right_layout.setSpacing(10)
         self.rightScroll.setWidget(right_content)
         right_shell_layout.addWidget(self.rightScroll)
-        right_layout.addWidget(SubtitleLabel("实时预览"))
-        preview_tip = CaptionLabel("鼠标移入左侧配置行时同步切换")
-        preview_tip.setWordWrap(True)
-        right_layout.addWidget(preview_tip)
+
+        preview_header = QHBoxLayout()
+        preview_header.addWidget(SubtitleLabel("实时预览"))
+        preview_header.addStretch(1)
+        self.sizeSettingsButton = ToolButton()
+        self.sizeSettingsButton.setIcon(FIF.SETTING)
+        self.sizeSettingsButton.setToolTip("打开 Windows 鼠标指针设置")
+        self.sizeSettingsButton.setFixedSize(38, 38)
+        preview_header.addWidget(self.sizeSettingsButton)
+        right_layout.addLayout(preview_header)
 
         size_row = QHBoxLayout()
-        size_row.addWidget(BodyLabel("鼠标大小"))
-        self.sizeText = CaptionLabel("3 / 64px")
-        self.sizeText.setTextColor("#64748b", "#94a3b8")
-        size_row.addStretch(1)
-        size_row.addWidget(self.sizeText)
-        right_layout.addLayout(size_row)
+        size_row.setSpacing(8)
+        self.sizeMinusButton = ToolButton()
+        self.sizeMinusButton.setIcon(FIF.REMOVE)
+        self.sizeMinusButton.setToolTip("减小鼠标")
+        self.sizeMinusButton.setFixedSize(38, 38)
+        self.sizePlusButton = ToolButton()
+        self.sizePlusButton.setIcon(FIF.ADD)
+        self.sizePlusButton.setToolTip("放大鼠标")
+        self.sizePlusButton.setFixedSize(38, 38)
         self.sizeLevel = self.backend.pixels_to_size_level(self.backend.get_current_cursor_size())
-        size_control = QHBoxLayout()
-        size_control.setSpacing(8)
-        self.sizeMinusButton = PushButton("-")
-        self.sizeMinusButton.setFixedWidth(38)
-        self.sizePlusButton = PushButton("+")
-        self.sizePlusButton.setFixedWidth(38)
         self.sizeProgress = SegmentedSizeBar()
         self.sizeProgress.setValue(self.sizeLevel)
-        size_control.addWidget(self.sizeMinusButton)
-        size_control.addWidget(self.sizeProgress, 1)
-        size_control.addWidget(self.sizePlusButton)
-        right_layout.addLayout(size_control)
-        live_size_row = QHBoxLayout()
-        live_size_row.addWidget(BodyLabel("实时更新鼠标大小"))
+        self.sizeText = BodyLabel("3 / 64px")
+        self.sizeText.setMinimumWidth(72)
+        self.sizeText.setAlignment(Qt.AlignCenter)
+        size_row.addWidget(self.sizeMinusButton)
+        size_row.addWidget(self.sizeProgress, 1)
+        size_row.addWidget(self.sizePlusButton)
+        size_row.addWidget(self.sizeText)
         self.liveSizeSwitch = SwitchButton()
         self.liveSizeSwitch.setChecked(False)
-        live_size_row.addWidget(self.liveSizeSwitch)
+        self.liveSizeSwitch.setToolTip("开启后调整大小会立即写入 Windows")
+        right_layout.addLayout(size_row)
+        live_size_row = QHBoxLayout()
+        live_size_row.addWidget(BodyLabel("实时更新鼠标大小"))
         live_size_row.addStretch(1)
+        live_size_row.addWidget(self.liveSizeSwitch)
         right_layout.addLayout(live_size_row)
-        self.applyTip = CaptionLabel("使用 + / - 调整鼠标大小；开启实时更新后才会立刻写入系统。应用和安装包会包含当前大小。")
-        self.applyTip.setWordWrap(True)
-        self.applyTip.setTextColor("#64748b", "#94a3b8")
-        right_layout.addWidget(self.applyTip)
 
         self.largePreview = PreviewPane()
         right_layout.addWidget(self.largePreview, 1)
         self.previewName = StrongBodyLabel("正常选择")
         self.previewFile = CaptionLabel("")
-        self.previewFile.setWordWrap(True)
-        self.previewFile.setTextColor("#64748b", "#94a3b8")
+        self.previewFile.hide()
         right_layout.addWidget(self.previewName)
-        right_layout.addWidget(self.previewFile)
 
-        action_row = QGridLayout()
-        action_row.setHorizontalSpacing(8)
-        action_row.setVerticalSpacing(8)
-        self.sizeSettingsButton = PushButton("鼠标大小设置")
-        self.sizeSettingsButton.setIcon(FIF.SETTING)
-        self.applyButton = PrimaryPushButton("应用")
+        action_row = QHBoxLayout()
+        action_row.setSpacing(8)
+        self.applyButton = PrimaryPushButton("应用当前方案")
         self.applyButton.setIcon(FIF.ACCEPT)
-        self.buildButton = PushButton("生成安装包")
-        self.buildButton.setIcon(FIF.APPLICATION)
-        self.exportZipButton = PushButton("导出 ZIP")
-        self.exportZipButton.setIcon(FIF.FOLDER)
-        self.restoreButton = PushButton("恢复应用前方案")
+        self.restoreButton = PushButton("恢复")
         self.restoreButton.setIcon(FIF.RETURN)
-        action_row.addWidget(self.sizeSettingsButton, 0, 0)
-        action_row.addWidget(self.exportZipButton, 0, 1)
-        action_row.addWidget(self.restoreButton, 1, 0)
-        action_row.addWidget(self.buildButton, 1, 1)
-        action_row.addWidget(self.applyButton, 2, 0, 1, 2)
+        action_row.addWidget(self.applyButton, 1)
+        action_row.addWidget(self.restoreButton)
         right_layout.addLayout(action_row)
-        self.status = CaptionLabel("")
+
+        right_layout.addWidget(StrongBodyLabel("导出工具"))
+        export_description = BodyLabel("ZIP 包含 INF 和全部指针；安装包用于一键安装；预览图用于分享展示。")
+        export_description.setWordWrap(True)
+        right_layout.addWidget(export_description)
+        export_row = QGridLayout()
+        export_row.setHorizontalSpacing(8)
+        export_row.setVerticalSpacing(8)
+        self.exportZipButton = PushButton("ZIP + INF")
+        self.exportZipButton.setIcon(FIF.ZIP_FOLDER)
+        self.buildButton = PushButton("安装包 EXE")
+        self.buildButton.setIcon(FIF.APPLICATION)
+        self.exportPreviewButton = PushButton("预览图")
+        self.exportPreviewButton.setIcon(FIF.IMAGE_EXPORT)
+        export_row.addWidget(self.exportZipButton, 0, 0)
+        export_row.addWidget(self.buildButton, 0, 1)
+        export_row.addWidget(self.exportPreviewButton, 1, 0, 1, 2)
+        right_layout.addLayout(export_row)
+
+        self.status = BodyLabel("")
         self.status.setWordWrap(True)
-        self.status.setTextColor("#64748b", "#94a3b8")
         right_layout.addWidget(self.status)
         self.taskProgress = QProgressBar()
         self.taskProgress.setTextVisible(True)
@@ -403,16 +412,20 @@ class SchemePage(QWidget):
         self.cancelTaskButton.setVisible(False)
         right_layout.addWidget(self.cancelTaskButton)
         self.currentSchemeStatus = CaptionLabel("")
-        self.currentSchemeStatus.setTextColor("#64748b", "#94a3b8")
-        self.currentSchemeStatus.setWordWrap(True)
+        self.currentSchemeStatus.hide()
         self.nextSwitchStatus = CaptionLabel("")
-        self.nextSwitchStatus.setTextColor("#64748b", "#94a3b8")
-        self.nextSwitchStatus.setWordWrap(True)
-        right_layout.addWidget(self.currentSchemeStatus)
-        right_layout.addWidget(self.nextSwitchStatus)
+        self.nextSwitchStatus.hide()
 
-        root.addWidget(left, 1)
-        root.addWidget(right, 0)
+        self.splitter.addWidget(left)
+        self.splitter.addWidget(right)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        try:
+            preview_width = max(400, min(640, int(self.backend.load_settings().get("scheme_preview_width", "430"))))
+        except (TypeError, ValueError):
+            preview_width = 430
+        self.splitter.setSizes([760, preview_width])
+        self.splitter.splitterMoved.connect(self.savePreviewWidth)
 
         self.importButton.clicked.connect(self.importPackage)
         self.importFolderButton.clicked.connect(self.importFolder)
@@ -520,6 +533,9 @@ class SchemePage(QWidget):
         return max(names, key=lambda name: (self.backend.scheme_order_value(root / name), name)) if names else ""
 
     def clearSchemeButtons(self) -> None:
+        self.schemeIconGeneration += 1
+        self.schemeIconQueue = []
+        self.schemeIconBatchScheduled = False
         while self.schemeButtonLayout.count():
             item = self.schemeButtonLayout.takeAt(0)
             if item.widget():
@@ -528,6 +544,7 @@ class SchemePage(QWidget):
 
     def refreshSchemePicker(self, names: list[str]) -> None:
         self.clearSchemeButtons()
+        generation = self.schemeIconGeneration
         ordered = sorted(
             names,
             key=lambda name: (self.backend.scheme_order_value(self.backend.SCHEME_LIBRARY / name), name),
@@ -536,19 +553,82 @@ class SchemePage(QWidget):
         total_width = 0
         for name in ordered:
             button = ToggleButton()
-            button.setText(name)
             button.setToolTip(name)
-            width = max(112, min(210, self.fontMetrics().horizontalAdvance(name) + 34))
-            button.setFixedSize(width, 38)
+            button.setIcon(FIF.BRUSH)
+            button.setIconSize(QSize(48, 48))
+            button.setFixedSize(66, 66)
             button.clicked.connect(lambda _checked=False, scheme=name: self.selectSchemeFromPicker(scheme))
             self.schemeButtonLayout.addWidget(button)
             self.schemeButtons[name] = button
-            total_width += width
+            self.schemeIconQueue.append((generation, name, button, self.schemeArrowPath(name)))
+            total_width += 66
         if ordered:
             total_width += self.schemeButtonLayout.spacing() * (len(ordered) - 1)
-        self.schemePickerWidget.setFixedSize(max(1, total_width), 44)
+        self.schemePickerWidget.setFixedSize(max(1, total_width), 74)
         self.schemePicker.setVisible(bool(ordered))
         self.syncSchemePicker(self.schemeBox.currentText().strip())
+        self.scheduleSchemeIconBatch()
+
+    def schemeArrowPath(self, name: str) -> Path | None:
+        try:
+            scheme_dir, files = self.backend.scheme_manifest(name)
+            file_name = files.get("Arrow")
+            path = scheme_dir / file_name if file_name else None
+            return path if path and path.exists() else None
+        except Exception:
+            return None
+
+    def schemeIconPixmap(self, path: Path | None) -> QPixmap:
+        if path is None:
+            role = self.backend.ROLE_BY_REG.get("Arrow")
+            path = self.backend.default_cursor_path(role) if role else None
+        if not path or not path.exists():
+            return QPixmap()
+        stat = path.stat()
+        cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+        cached = self.schemeIconCache.get(cache_key)
+        if cached is not None:
+            self.schemeIconCache.move_to_end(cache_key)
+            return cached
+        source = path
+        if path.suffix.lower() == ".ani":
+            frames = self.backend.ani_frame_paths(path)
+            if frames:
+                source = frames[0]
+        if source.suffix.lower() == ".cur":
+            image = self.backend.render_cursor_with_windows(source, 64)
+            if image is None:
+                image = self.backend.cursor_preview_image_sized(source, (64, 64), 52)
+        else:
+            image = self.backend.cursor_preview_image_sized(source, (64, 64), 52)
+        pixmap = pixmap_from_image(fit_alpha_to_canvas(image, 64, 8))
+        self.schemeIconCache[cache_key] = pixmap
+        self.schemeIconCache.move_to_end(cache_key)
+        while len(self.schemeIconCache) > 64:
+            self.schemeIconCache.popitem(last=False)
+        return pixmap
+
+    def scheduleSchemeIconBatch(self) -> None:
+        if self.schemeIconBatchScheduled or not self.schemeIconQueue:
+            return
+        self.schemeIconBatchScheduled = True
+        QTimer.singleShot(0, self.loadSchemeIconBatch)
+
+    def loadSchemeIconBatch(self) -> None:
+        self.schemeIconBatchScheduled = False
+        loaded = 0
+        while self.schemeIconQueue and loaded < 3:
+            generation, name, button, path = self.schemeIconQueue.pop(0)
+            if generation != self.schemeIconGeneration or self.schemeButtons.get(name) is not button:
+                continue
+            try:
+                pixmap = self.schemeIconPixmap(path)
+                if not pixmap.isNull():
+                    button.setIcon(QIcon(pixmap))
+            except Exception as exc:
+                self.backend.log_error(f"方案图标加载失败：{name}", exc)
+            loaded += 1
+        self.scheduleSchemeIconBatch()
 
     def syncSchemePicker(self, name: str) -> None:
         self.currentSchemeName.setText(name or "暂无方案")
@@ -569,6 +649,13 @@ class SchemePage(QWidget):
     def scrollSchemePicker(self, delta: int) -> None:
         bar = self.schemeScroll.horizontalScrollBar()
         bar.setValue(bar.value() + delta)
+
+    def savePreviewWidth(self, *_args) -> None:
+        self.splitterSaveTimer.start(250)
+
+    def persistPreviewWidth(self) -> None:
+        if self.rightPane.width() >= self.rightPane.minimumWidth():
+            self.backend.update_setting("scheme_preview_width", str(self.rightPane.width()))
 
     def selectSchemeFromPicker(self, name: str) -> None:
         if self.schemeBox.currentText() == name:
@@ -648,7 +735,7 @@ class SchemePage(QWidget):
             if manifest.get("resource_only") or not files:
                 self.status.setText(f"已载入待映射资源包：{name}，可将下方资源拖到鼠标状态。")
             else:
-                self.status.setText(f"已载入：{name}")
+                self.status.setText("")
             self.updateRuntimeInfo()
         except Exception as exc:
             self.showError("载入失败", exc)
