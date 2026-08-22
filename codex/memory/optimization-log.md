@@ -518,3 +518,44 @@
 ### Git
 
 - UI workflow commit: `395d29e` (`feat: streamline scheme and resource navigation`).
+
+## 2026-08-22 - Version 2.4 Preview Density And Desktop UI Refinement
+
+### Completed
+
+- Removed the six-item Resource-library preview cap. Scheme cards now show all 17 standard cursor roles when available, include extras up to 20 items, default to four 48px rows, and expose a persisted 38-64px size slider.
+- Replaced recent-scheme text buttons with icon-only 66px buttons rendered from each scheme's `Arrow` (`正常选择`) cursor; names remain available through tooltips.
+- Replaced the fixed live-preview column with a persisted horizontal splitter. The preview pane defaults to 430px, stays within 400-640px, and remains vertically scrollable at 1024x700.
+- Reorganized Scheme-page tools: create/edit/delete/package-import/folder-import are icon-only, preview sizing and application controls have more space, and ZIP+INF/installer EXE/preview image are grouped under a described export section.
+- Added an independent `.inf` file association. The registered open command uses `--import-inf`, forwards to an existing GUI instance when present, and imports the INF parent folder through the standard importer.
+- Rebuilt Settings into three scrollable groups with independent `.cur/.ani` preview and `.inf` import switches; removed low-value status and explanatory text.
+- Enlarged the automatic-switch mode strip and its time, scheme, timer, and checkbox controls while retaining silent auto-save.
+- Bumped the application version to 2.4.0 and built both release formats.
+
+### Validation
+
+- `.venv\Scripts\python.exe -m compileall main.py fluent_ui.py cursor_preview_light.py cursor_core ui_pages tests`: passed.
+- `.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`: passed, 37 tests run.
+- `git diff --check`: passed.
+- Offscreen visual checks passed at 1360x820 and 1024x700 for the icon-only scheme picker, draggable preview pane, full Resource cards, Settings groups, and enlarged switch controls.
+- Both packaged `--runtime-check` runs exited 0 with app version 2.4.0, frozen mode, Python/PyInstaller, 7-Zip, and runtime writes all `OK`.
+- Packaged cursor-preview startup completed without timeout: one-file 8733ms; fast-start 3886ms on this cold Windows 11 run.
+- Fresh-data fast-start main window appeared in 6423ms, accepted a normal close, exited 0, and left no test process running.
+- Release-file SHA256 values were recalculated and matched `release-assets/SHA256SUMS.txt`.
+
+### Artifacts
+
+- `release-assets/鼠标指针配置生成器_绿色程序.exe`, 80,882,392 bytes.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 83,131,708 bytes.
+- One-file SHA256: `CEEE7AA6A7F2501B6CB7CEE33A2A1BD16BF7D0A576F002AF7EE9E3A1167CA205`.
+- Fast-start ZIP SHA256: `38A80CF9D924307BE17ABC26140259BA340661E6E22848964DA1ADE0520B3401`.
+
+### Pending
+
+- Perform real Windows default-app checks for `.cur`, `.ani`, and `.inf`, including preservation/restoration of pre-existing user associations.
+- Verify all 17 previews, multiple real ANI formats, splitter persistence, and card-size persistence with the user's production resource library.
+- Run the full system-level acceptance list on Windows 10 x64 and a second Windows 11 machine.
+
+### Git
+
+- UI and association commit: `0437f90` (`feat: expand cursor previews and refine desktop ui`).
