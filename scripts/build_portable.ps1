@@ -16,6 +16,7 @@ $venvPython = Join-Path $root ".venv\Scripts\python.exe"
 $python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { "python" }
 $exeName = Join-Chars @(0x9F20, 0x6807, 0x6307, 0x9488, 0x914D, 0x7F6E, 0x751F, 0x6210, 0x5668, 0x005F, 0x7EFF, 0x8272, 0x7A0B, 0x5E8F)
 $exeFile = "$exeName.exe"
+$installerFile = (Join-Chars @(0x9F20, 0x6807, 0x6307, 0x9488, 0x914D, 0x7F6E, 0x751F, 0x6210, 0x5668, 0x005F, 0x5B89, 0x88C5, 0x7A0B, 0x5E8F)) + ".exe"
 $fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A8, 0x7248))
 $fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
@@ -64,6 +65,7 @@ function Clear-ManagedReleaseOutputs {
     Remove-InWorkspace (Join-Path $distDir $exeFile)
     Remove-InWorkspace (Join-Path $distDir $exeName)
     Remove-InWorkspace (Join-Path $releaseDir $exeFile)
+    Remove-InWorkspace (Join-Path $releaseDir $installerFile)
     Remove-InWorkspace (Join-Path $releaseDir $fastFolderName)
     Remove-InWorkspace (Join-Path $releaseDir $fastZipFile)
     Remove-InWorkspace $sumFile
@@ -95,6 +97,7 @@ function Invoke-PyInstaller {
         "--add-data", "$(Join-Path $root 'icon.png');.",
         "--add-data", "$(Join-Path $root $iconFinalName);.",
         "--add-data", "$runtimeBundles;runtime-bundles",
+        "--runtime-hook", (Join-Path $root "scripts\pyi_rth_windows_icu.py"),
         "--exclude-module", "tkinter",
         "--exclude-module", "_tkinter",
         "--exclude-module", "tkinterdnd2"
@@ -138,11 +141,24 @@ if ($PackageMode -in @("OneFile", "Both")) {
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
+    $releaseInstaller = Join-Path $releaseDir $installerFile
+    Copy-Item -LiteralPath $distExe -Destination $releaseInstaller -Force
+    $installerHash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseInstaller
+    $results += [PSCustomObject]@{
+        Kind = "installer"
+        Path = $releaseInstaller
+        ReleaseName = $installerFile
+        SizeMB = [math]::Round((Get-Item -LiteralPath $releaseInstaller).Length / 1MB, 2)
+        SHA256 = $installerHash.Hash
+    }
 }
 
 if ($PackageMode -in @("OneDir", "Both")) {
     Invoke-PyInstaller -Mode "OneDir"
     $distFastDir = Join-Path $distDir $exeName
+    foreach ($conflictingIcu in @("icuuc.dll", "icudt78.dll")) {
+        Remove-Item -LiteralPath (Join-Path $distFastDir "_internal\$conflictingIcu") -Force -ErrorAction SilentlyContinue
+    }
     $releaseFastDir = Join-Path $releaseDir $fastFolderName
     Copy-Item -LiteralPath $distFastDir -Destination $releaseFastDir -Recurse -Force
     $releaseFastExe = Join-Path $releaseFastDir $exeFile

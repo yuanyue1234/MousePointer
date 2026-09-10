@@ -41,6 +41,49 @@ except ModuleNotFoundError as exc:
 
 
 class CursorCorePureTests(unittest.TestCase):
+    def test_installed_application_registration_writes_windows_uninstall_and_app_paths(self) -> None:
+        created: list[str] = []
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def create_key(_root, path, _reserved, _access):
+            created.append(path)
+            return FakeKey()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(core_windows.winreg, "CreateKeyEx", side_effect=create_key),
+            mock.patch.object(core_windows.winreg, "SetValueEx") as set_value,
+        ):
+            root = Path(tmp)
+            core_windows.register_installed_application(
+                app_name="Mouse Pointer",
+                app_version="2.5.0",
+                install_root=root,
+                main_exe=root / "Mouse.exe",
+                uninstaller_exe=root / "Uninstall.exe",
+                publisher="MousePointer",
+                info_url="https://example.com/repo",
+                estimated_size_bytes=4096,
+            )
+
+        self.assertIn(core_windows.UNINSTALL_REGISTRY_KEY, created)
+        self.assertTrue(any(path.endswith(r"App Paths\Mouse.exe") for path in created))
+        values = {call.args[1]: call.args[4] for call in set_value.call_args_list if call.args[1]}
+        self.assertEqual(values["DisplayVersion"], "2.5.0")
+        self.assertIn("--uninstall", values["UninstallString"])
+        self.assertEqual(values["EstimatedSize"], 4)
+
+        with mock.patch.object(core_windows, "_delete_hkcu_tree") as delete_tree:
+            core_windows.unregister_installed_application("Mouse.exe")
+        delete_tree.assert_any_call(core_windows.UNINSTALL_REGISTRY_KEY)
+        delete_tree.assert_any_call(f"{core_windows.APP_PATHS_REGISTRY_ROOT}\\Mouse.exe")
+
     def test_inf_file_association_command_opens_import_mode(self) -> None:
         command = core_windows.import_inf_command(Path(r"C:\Tools\Mouse.exe"))
         self.assertIn("--import-inf", command)
@@ -302,6 +345,58 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_installed_release_uses_installer_asset_and_exposes_release_notes(self) -> None:
+        release = {
+            "tag_name": "v2.6.0",
+            "name": "Version 2.6",
+            "body": "New installer support.\n\n- Fixed updates",
+            "html_url": "https://example.com/releases/v2.6.0",
+            "assets": [
+                {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe"},
+                {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe"},
+            ],
+        }
+        with mock.patch.object(backend, "is_installed_application", return_value=True):
+            self.assertEqual(
+                backend.release_asset_for_current_app(release)["name"],
+                backend.INSTALLER_RELEASE_ASSET_NAME,
+            )
+            with mock.patch.object(backend, "fetch_latest_release", return_value=release):
+                info = backend.release_update_info("https://example.com/repo")
+        self.assertTrue(info["available"])
+        self.assertEqual(info["asset"]["name"], backend.INSTALLER_RELEASE_ASSET_NAME)
+        self.assertIn("Fixed updates", info["notes"])
+
+    def test_installed_application_path_and_installer_build_contract(self) -> None:
+        self.assertTrue(backend.is_installed_application(backend.installed_main_exe()))
+        self.assertFalse(backend.is_installed_application(Path(tempfile.gettempdir()) / "Mouse.exe"))
+        build_script = (Path(__file__).parents[1] / "scripts" / "build_portable.ps1").read_text(encoding="utf-8-sig")
+        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        runtime_hook = (Path(__file__).parents[1] / "scripts" / "pyi_rth_windows_icu.py").read_text(encoding="utf-8")
+        self.assertIn("$installerFile", build_script)
+        self.assertIn("--runtime-hook", build_script)
+        self.assertIn("icuuc.dll", build_script)
+        self.assertIn("icudt78.dll", runtime_hook)
+        self.assertIn("MousePointer_Installer.exe", workflow)
+
+    def test_installed_update_launches_installer_after_current_process_exits(self) -> None:
+        old_frozen = backend.IS_FROZEN
+        try:
+            backend.IS_FROZEN = True
+            installer = Path(tempfile.gettempdir()) / backend.INSTALLER_RELEASE_ASSET_NAME
+            with (
+                mock.patch.object(backend, "is_installed_application", return_value=True),
+                mock.patch.object(backend.subprocess, "Popen") as popen,
+            ):
+                backend.launch_update_replacer(installer)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[0], str(installer))
+            self.assertIn("--install", command)
+            self.assertIn("--wait-pid", command)
+            self.assertIn(str(os.getpid()), command)
+        finally:
+            backend.IS_FROZEN = old_frozen
+
     def test_scheme_page_opens_newest_scheme_with_quick_picker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _app = QApplication.instance() or QApplication([])

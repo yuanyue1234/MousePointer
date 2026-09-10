@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     FluentIcon as FIF,
     FluentWindow,
+    InfoBadge,
+    InfoBadgePosition,
     NavigationItemPosition,
     Theme,
     setTheme,
@@ -69,6 +71,8 @@ class GuiCommandBridge(QObject):
 
 
 class MousePointerFluentWindow(FluentWindow):
+    updateInfoReady = Signal(object)
+
     def __init__(self, backend, start_hidden: bool = False):
         super().__init__()
         self.backend = backend
@@ -80,6 +84,10 @@ class MousePointerFluentWindow(FluentWindow):
         self.lastScheduleKey = ""
         self.lastTimerAt = 0.0
         self.timerScheduleIndex = 0
+        self.availableUpdateInfo: dict | None = None
+        self.updateBadge = None
+        self.updateCheckStarted = False
+        self.updateInfoReady.connect(self.setAvailableUpdate)
         self.setWindowTitle(backend.APP_NAME)
         icon_path = backend.resource_path("icon终.png")
         if icon_path.exists():
@@ -174,6 +182,8 @@ class MousePointerFluentWindow(FluentWindow):
             english_enabled=ui_english_enabled,
         )
         apply_widget_language(page, ui_english_enabled(self.backend))
+        if self.availableUpdateInfo:
+            page.setUpdateInfo(self.availableUpdateInfo)
         return page
 
     def syncNavigationForWindowState(self) -> None:
@@ -213,6 +223,37 @@ class MousePointerFluentWindow(FluentWindow):
         self.checkScheduledSwitch()
         self.backend.startup_timing_mark("startup.deferred_load_complete")
         self.backend.startup_timing_flush()
+        QTimer.singleShot(1600, self.checkForUpdatesInBackground)
+
+    def checkForUpdatesInBackground(self) -> None:
+        if self.updateCheckStarted or not self.backend.is_installed_application():
+            return
+        self.updateCheckStarted = True
+
+        def target():
+            try:
+                info = self.backend.release_update_info()
+                if info.get("available"):
+                    self.updateInfoReady.emit(info)
+            except Exception as exc:
+                self.backend.log_error_once("last_automatic_update_error", "自动检测更新失败", exc)
+
+        threading.Thread(target=target, daemon=True).start()
+
+    def setAvailableUpdate(self, info: dict) -> None:
+        if not info or not info.get("available"):
+            return
+        self.availableUpdateInfo = dict(info)
+        item = self.navigationInterface.widget("settingsPage")
+        if item and self.updateBadge is None:
+            self.updateBadge = InfoBadge.error(
+                "!",
+                parent=item.parentWidget(),
+                target=item,
+                position=InfoBadgePosition.NAVIGATION_ITEM,
+            )
+            item.setToolTip(f"发现新版本 {info.get('tag', '')}")
+        self.settingsPage.callIfLoaded("setUpdateInfo", self.availableUpdateInfo)
 
     def askDesktopShortcutOnFirstLaunch(self):
         data = self.backend.load_settings()

@@ -91,8 +91,9 @@ jobs:
               request("DELETE", f"{api}/releases/{old_release['id']}")
 
           release_body = (
-              "Mouse Pointer Manager 2.1 portable release.\n\n"
-              "- MousePointer_Portable.exe: single-file portable executable with bundled installer runtime.\n"
+              f"Mouse Pointer Manager {tag} release.\n\n"
+              "- MousePointer_Installer.exe: Windows installer registered in Installed apps.\n"
+              "- MousePointer_Portable.exe: single-file portable executable.\n"
               "- SHA256SUMS.txt: package hashes."
           )
           _, release = request("POST", f"{api}/releases", {
@@ -106,11 +107,15 @@ jobs:
 
           upload_base = release["upload_url"].split("{", 1)[0]
           release_dir = Path("release-assets")
-          portable_candidates = sorted(release_dir.glob("*.exe"))
+          portable_candidates = sorted(path for path in release_dir.glob("*.exe") if "安装程序" not in path.stem)
+          installer_candidates = sorted(path for path in release_dir.glob("*.exe") if "安装程序" in path.stem)
           if len(portable_candidates) != 1:
               raise RuntimeError(f"Expected exactly one portable exe, found {len(portable_candidates)}: {portable_candidates}")
+          if len(installer_candidates) != 1:
+              raise RuntimeError(f"Expected exactly one installer exe, found {len(installer_candidates)}: {installer_candidates}")
           assets = [
               (portable_candidates[0], "MousePointer_Portable.exe"),
+              (installer_candidates[0], "MousePointer_Installer.exe"),
               (release_dir / "SHA256SUMS.txt", "SHA256SUMS.txt"),
           ]
           for asset, release_name in assets:

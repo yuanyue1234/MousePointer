@@ -66,6 +66,35 @@ class SettingsPage(QWidget):
         header.addWidget(version)
         layout.addLayout(header)
 
+        self.updateInfo: dict | None = None
+        self.updateCard = CardWidget()
+        update_layout = QVBoxLayout(self.updateCard)
+        update_layout.setContentsMargins(18, 16, 18, 16)
+        update_layout.setSpacing(10)
+        update_header = QHBoxLayout()
+        self.updateTitle = StrongBodyLabel("发现新版本")
+        self.updateTag = BodyLabel("")
+        self.updateTag.setTextColor("#c42b1c", "#ff99a4")
+        update_header.addWidget(self.updateTitle)
+        update_header.addWidget(self.updateTag)
+        update_header.addStretch(1)
+        update_layout.addLayout(update_header)
+        self.updateNotes = BodyLabel("")
+        self.updateNotes.setWordWrap(True)
+        self.updateNotes.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        update_layout.addWidget(self.updateNotes)
+        update_actions = QHBoxLayout()
+        self.installUpdateButton = PrimaryPushButton("下载并安装")
+        self.installUpdateButton.setIcon(FIF.DOWNLOAD)
+        self.openReleaseButton = PushButton("查看发布页")
+        self.openReleaseButton.setIcon(FIF.LINK)
+        update_actions.addWidget(self.installUpdateButton)
+        update_actions.addWidget(self.openReleaseButton)
+        update_actions.addStretch(1)
+        update_layout.addLayout(update_actions)
+        self.updateCard.hide()
+        layout.addWidget(self.updateCard)
+
         self.storage = LineEdit()
         self.storage.setText(str(self.backend.configured_storage_root()))
         storage_card = CardWidget()
@@ -189,6 +218,8 @@ class SettingsPage(QWidget):
         self.repairStartupButton.clicked.connect(self.repairStartup)
         self.fileAssociation.checkedChanged.connect(self.applyCursorAssociationQuick)
         self.infAssociation.checkedChanged.connect(self.applyInfAssociationQuick)
+        self.installUpdateButton.clicked.connect(self.installAvailableUpdate)
+        self.openReleaseButton.clicked.connect(self.openReleasePage)
         self.refreshStartupStatus()
 
     def showEvent(self, event):
@@ -314,23 +345,55 @@ class SettingsPage(QWidget):
         else:
             InfoBar.success(title=title, content="完成", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
 
+    def setUpdateInfo(self, info: dict) -> None:
+        if not info or not info.get("available"):
+            return
+        self.updateInfo = dict(info)
+        self.updateTag.setText(str(info.get("tag", "")))
+        title = str(info.get("title", "") or "发现新版本")
+        self.updateTitle.setText(title)
+        self.updateNotes.setText(str(info.get("notes", "") or "此版本包含功能改进和问题修复。"))
+        self.installUpdateButton.setText(f"下载并安装 {info.get('tag', '')}".strip())
+        self.updateCard.show()
+
+    def openReleasePage(self) -> None:
+        if self.updateInfo:
+            self.open_url(str(self.updateInfo.get("page_url", "") or self.backend.configured_github_url()))
+
+    def installAvailableUpdate(self) -> None:
+        if not self.updateInfo:
+            self.checkUpdates()
+            return
+        if not self.backend.IS_FROZEN:
+            self.openReleasePage()
+            InfoBar.warning(
+                title="安装更新",
+                content="源码运行模式不能自动安装，请从发布页下载安装器。",
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=4500,
+                parent=self.window(),
+            )
+            return
+        asset = dict(self.updateInfo.get("asset", {}))
+
+        def done(path):
+            self.backend.launch_update_replacer(Path(path))
+            QApplication.quit()
+
+        self.runTask("下载更新", lambda: self.backend.download_release_asset(asset), done)
+
     def checkUpdates(self):
         url = self.backend.configured_github_url()
 
         def work():
             try:
-                release = self.backend.fetch_latest_release(url)
+                return self.backend.release_update_info(url)
             except RuntimeError as exc:
                 if "没有可用的 GitHub Release" in str(exc):
                     commit = self.backend.fetch_latest_github_commit(url)
-                    return {"updated": False, "release_missing": True, "commit": commit}
+                    return {"available": False, "release_missing": True, "commit": commit}
                 raise
-            tag = str(release.get("tag_name", ""))
-            if not self.backend.is_newer_version(tag, self.backend.APP_VERSION):
-                return {"updated": False, "tag": tag}
-            asset = self.backend.release_asset_for_current_app(release)
-            downloaded = self.backend.download_release_asset(asset)
-            return {"updated": True, "tag": tag, "path": downloaded}
 
         def done(info):
             if info.get("release_missing"):
@@ -344,14 +407,21 @@ class SettingsPage(QWidget):
                     parent=self.window(),
                 )
                 return
-            if not info.get("updated"):
+            if not info.get("available"):
                 InfoBar.success(title="检测更新", content=f"当前已是最新版本：{info.get('tag') or '未知'}", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=3500, parent=self.window())
                 return
-            if not self.backend.IS_FROZEN:
-                InfoBar.warning(title="检测更新", content=f"已下载：{info['path']}。源码模式不会自动替换。", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-                return
-            self.backend.launch_update_replacer(Path(info["path"]))
-            QApplication.quit()
+            self.setUpdateInfo(info)
+            window = self.window()
+            if hasattr(window, "setAvailableUpdate"):
+                window.setAvailableUpdate(info)
+            InfoBar.warning(
+                title="发现新版本",
+                content=f"{info.get('tag', '')} 已发布，请查看更新说明。",
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=5000,
+                parent=window,
+            )
 
         self.runTask("检测更新", work, done)
 

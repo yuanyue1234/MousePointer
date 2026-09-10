@@ -89,9 +89,10 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
+APP_PUBLISHER = "MousePointer"
 PORTABLE_EXE_NAME = "鼠标指针配置生成器_绿色程序.exe"
 INSTALLER_EXE_NAME = "鼠标指针配置生成器_安装程序.exe"
 PORTABLE_RELEASE_ASSET_NAME = "MousePointer_Portable.exe"
@@ -312,6 +313,13 @@ def is_uninstaller_executable(name: str) -> bool:
     return "卸载" in stem or "uninstall" in stem.lower()
 
 
+def is_installed_application(exe_path: Path | None = None) -> bool:
+    if exe_path is None and not IS_FROZEN:
+        return False
+    target = Path(exe_path or sys.executable).resolve()
+    return target == installed_main_exe().resolve()
+
+
 def configured_current_scheme() -> str:
     value = load_settings().get("current_scheme", "").strip()
     if value:
@@ -490,19 +498,52 @@ def is_newer_version(latest_tag: str, current_version: str) -> bool:
     return version_tuple(latest_tag) > version_tuple(current_version)
 
 
+def release_notes_text(release: dict, limit: int = 1200) -> str:
+    body = str(release.get("body", "") or "").replace("\r\n", "\n").strip()
+    if not body:
+        body = "此版本包含功能改进和问题修复。"
+    lines = [line.strip() for line in body.splitlines()]
+    body = "\n".join(line for index, line in enumerate(lines) if line or (index and lines[index - 1]))
+    if len(body) > limit:
+        body = body[: max(0, limit - 1)].rstrip() + "…"
+    return body
+
+
+def release_update_info(repo_url: str | None = None) -> dict:
+    release = fetch_latest_release(repo_url or configured_github_url())
+    tag = str(release.get("tag_name", "") or "")
+    available = is_newer_version(tag, APP_VERSION)
+    info = {
+        "available": available,
+        "tag": tag,
+        "title": str(release.get("name", "") or tag or "新版本"),
+        "notes": release_notes_text(release),
+        "page_url": str(release.get("html_url", "") or configured_github_url()),
+    }
+    if available:
+        asset = release_asset_for_current_app(release)
+        info["asset"] = {
+            "name": str(asset.get("name", "")),
+            "browser_download_url": str(asset.get("browser_download_url", "")),
+        }
+    return info
+
+
 def release_asset_for_current_app(release: dict) -> dict:
     current_name = Path(sys.executable).name if IS_FROZEN else PORTABLE_EXE_NAME
+    installed = is_installed_application()
     preferred_names = (
-        (INSTALLER_EXE_NAME, INSTALLER_RELEASE_ASSET_NAME)
-        if is_installer_executable(current_name)
-        else (PORTABLE_EXE_NAME, PORTABLE_RELEASE_ASSET_NAME)
+        (INSTALLER_RELEASE_ASSET_NAME, INSTALLER_EXE_NAME)
+        if installed or is_installer_executable(current_name)
+        else (PORTABLE_RELEASE_ASSET_NAME, PORTABLE_EXE_NAME)
     )
     assets = release.get("assets", [])
-    for name in (*preferred_names, PORTABLE_RELEASE_ASSET_NAME, INSTALLER_RELEASE_ASSET_NAME, PORTABLE_EXE_NAME, INSTALLER_EXE_NAME):
+    for name in preferred_names:
         for asset in assets:
             if asset.get("name") == name:
                 return asset
-    raise RuntimeError("Release 中没有找到可下载的程序文件。")
+    expected = "安装器" if installed else "绿色版程序"
+    raise RuntimeError(f"Release 中没有找到可下载的{expected}。")
 
 
 def download_release_asset(asset: dict) -> Path:
@@ -521,6 +562,12 @@ def download_release_asset(asset: dict) -> Path:
 def launch_update_replacer(downloaded: Path) -> None:
     if not IS_FROZEN:
         raise RuntimeError("源码运行模式不能自动替换程序，请使用打包后的 EXE。")
+    if is_installed_application():
+        subprocess.Popen(
+            [str(downloaded), "--install", "--wait-pid", str(os.getpid())],
+            cwd=str(downloaded.parent),
+        )
+        return
     current = Path(sys.executable).resolve()
     script = "\n".join([
         "Start-Sleep -Seconds 2",
@@ -1439,6 +1486,26 @@ def command_path(flag: str) -> Path | None:
     return path if path.exists() else None
 
 
+def command_int(flag: str) -> int | None:
+    try:
+        index = sys.argv.index(flag)
+        value = int(sys.argv[index + 1])
+        return value if value > 0 else None
+    except (ValueError, IndexError):
+        return None
+
+
+def wait_for_process_exit(pid: int, timeout_ms: int = 60000) -> bool:
+    SYNCHRONIZE = 0x00100000
+    handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+    if not handle:
+        return True
+    try:
+        return ctypes.windll.kernel32.WaitForSingleObject(handle, max(0, int(timeout_ms))) == 0
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
 def main() -> None:
     startup_timing_reset()
     startup_timing_mark("startup.args")
@@ -1490,6 +1557,10 @@ def main() -> None:
             return
     exe_name = Path(sys.executable).name if IS_FROZEN else ""
     if "--install" in sys.argv or (IS_FROZEN and is_installer_executable(exe_name)):
+        wait_pid = command_int("--wait-pid")
+        if wait_pid and not wait_for_process_exit(wait_pid):
+            native_message("安装失败", "旧版本程序仍在运行，请关闭后重试。", 0x10)
+            return
         install_application()
         return
     if "--uninstall" in sys.argv or (IS_FROZEN and is_uninstaller_executable(exe_name)):
@@ -1847,6 +1918,16 @@ def install_application() -> None:
     if source != main_exe:
         shutil.copy2(source, main_exe)
     shutil.copy2(source, uninstaller_exe)
+    core_windows.register_installed_application(
+        app_name=APP_NAME,
+        app_version=APP_VERSION,
+        install_root=INSTALL_ROOT,
+        main_exe=main_exe,
+        uninstaller_exe=uninstaller_exe,
+        publisher=APP_PUBLISHER,
+        info_url=configured_github_url(),
+        estimated_size_bytes=main_exe.stat().st_size + uninstaller_exe.stat().st_size,
+    )
     create_shortcut(desktop_folder() / f"{APP_NAME}.lnk", main_exe, "", INSTALL_ROOT, main_exe)
     create_shortcut(start_menu_folder() / f"{APP_NAME}.lnk", main_exe, "", INSTALL_ROOT, main_exe)
     create_shortcut(start_menu_folder() / f"卸载{APP_NAME}.lnk", uninstaller_exe, "", INSTALL_ROOT, uninstaller_exe)
@@ -1864,7 +1945,13 @@ def install_application() -> None:
             register_inf_file_association(main_exe)
         except Exception as exc:
             log_error("写入 INF 文件关联失败", exc)
-    native_message("安装完成", f"{APP_NAME} 已安装到：\n{INSTALL_ROOT}\n\n桌面和开始菜单快捷方式已创建。")
+    if auto_start_enabled():
+        try:
+            set_auto_start(True)
+        except Exception as exc:
+            log_error("刷新安装版自启动失败", exc)
+    native_message("安装完成", f"{APP_NAME} {APP_VERSION} 已安装到：\n{INSTALL_ROOT}\n\nWindows 已登记此应用，桌面和开始菜单快捷方式已创建。")
+    subprocess.Popen([str(main_exe)], cwd=str(INSTALL_ROOT))
 
 
 def ask_uninstall_choice() -> str:
@@ -1907,6 +1994,7 @@ def uninstall_application() -> None:
     try:
         unregister_cursor_file_associations()
         unregister_inf_file_association()
+        core_windows.unregister_installed_application(installed_main_exe().name)
         set_auto_start(False)
         terminate_background_process()
         remove_app_shortcuts()

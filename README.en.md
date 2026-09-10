@@ -14,7 +14,7 @@
   <p align="center">
     <h3>A graphical cursor manager for beginners and cursor creators</h3>
     <br />
-    <a href="https://github.com/yuanyue1234/MousePointer/releases/download/v2.1.2/MousePointer_Portable.exe"><strong>Download v2.1.2 Single-File Portable Build &raquo;</strong></a>
+    <a href="https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe"><strong>Download the Latest Windows Installer &raquo;</strong></a>
     <br />
     <br />
     <a href="README.en.md">English</a>
@@ -49,6 +49,7 @@
 - **Size control**: uses `- / +` controls and a segmented progress bar instead of an easy-to-misfire slider.
 - **Screenshot export**: exports scheme previews as `.gif`, preserving animated frames when available.
 - **Background mode**: supports background startup, tray persistence, taskbar hiding, and startup repair.
+- **Install and update**: the installed build appears in Windows Installed apps, checks GitHub Releases in the background, and shows release notes when an update is available.
 - **Beginner friendly**: edit, apply, and package cursor themes without using the command line.
 
 ## Screenshots
@@ -64,7 +65,8 @@
 ### Step 1: Download
 
 - GitHub Releases:  
-  [Download v2.1.2 single-file portable build](https://github.com/yuanyue1234/MousePointer/releases/download/v2.1.2/MousePointer_Portable.exe)
+  [Download the Windows installer](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe)
+  · [Download the single-file portable build](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Portable.exe)
 - Online resource library:  
   [Open cursor resource library](https://yuanyue1234.github.io/MousePointer/resources/)
 
@@ -83,7 +85,7 @@
 ### Step 4: Build an installer
 
 - Click the build button on the scheme page.
-- The portable build is distributed through the Release link above.
+- The application installer and portable build are distributed through GitHub Releases; cursor-scheme installers are still generated from the scheme page.
 
 ## Run From Source
 
@@ -102,6 +104,9 @@ Output:
 
 ```text
 release-assets\鼠标指针配置生成器_绿色程序.exe
+release-assets\鼠标指针配置生成器_安装程序.exe
+release-assets\鼠标指针配置生成器_绿色程序_快速启动版\
+release-assets\鼠标指针配置生成器_绿色程序_快速启动版.zip
 release-assets\SHA256SUMS.txt
 ```
 

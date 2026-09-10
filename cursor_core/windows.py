@@ -20,6 +20,8 @@ CURSOR_BACKUP_FILE = APP_DATA / "cursor_backup.json"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
 INF_FILE_PROG_ID = "MousePointer.CursorSchemeInf"
+UNINSTALL_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MouseCursorPointerManager"
+APP_PATHS_REGISTRY_ROOT = r"Software\Microsoft\Windows\CurrentVersion\App Paths"
 _update_setting: Callable[[str, str], None] | None = None
 _log_error: Callable[[str, BaseException | str], None] | None = None
 _load_settings: Callable[[], dict] | None = None
@@ -323,6 +325,69 @@ def delete_hkcu_class_tree(path: str) -> None:
         pass
     except OSError:
         pass
+
+
+def _delete_hkcu_tree(path: str) -> None:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            children = []
+            index = 0
+            while True:
+                try:
+                    children.append(winreg.EnumKey(key, index))
+                    index += 1
+                except OSError:
+                    break
+        for child in children:
+            _delete_hkcu_tree(f"{path}\\{child}")
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+
+
+def register_installed_application(
+    *,
+    app_name: str,
+    app_version: str,
+    install_root: Path,
+    main_exe: Path,
+    uninstaller_exe: Path,
+    publisher: str,
+    info_url: str,
+    estimated_size_bytes: int,
+) -> None:
+    install_root = Path(install_root).resolve()
+    main_exe = Path(main_exe).resolve()
+    uninstaller_exe = Path(uninstaller_exe).resolve()
+    uninstall_command = subprocess.list2cmdline([str(uninstaller_exe), "--uninstall"])
+    values = {
+        "DisplayName": app_name,
+        "DisplayVersion": app_version,
+        "DisplayIcon": str(main_exe),
+        "Publisher": publisher,
+        "InstallLocation": str(install_root),
+        "UninstallString": uninstall_command,
+        "URLInfoAbout": info_url,
+        "InstallDate": datetime.now().strftime("%Y%m%d"),
+    }
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, UNINSTALL_REGISTRY_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        for name, value in values.items():
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+        winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, max(1, int(estimated_size_bytes) // 1024))
+
+    app_path_key = f"{APP_PATHS_REGISTRY_ROOT}\\{main_exe.name}"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, app_path_key, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(main_exe))
+        winreg.SetValueEx(key, "Path", 0, winreg.REG_SZ, str(install_root))
+
+
+def unregister_installed_application(main_exe_name: str) -> None:
+    _delete_hkcu_tree(UNINSTALL_REGISTRY_KEY)
+    _delete_hkcu_tree(f"{APP_PATHS_REGISTRY_ROOT}\\{main_exe_name}")
 
 
 def _settings() -> dict:

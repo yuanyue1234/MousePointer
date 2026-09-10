@@ -14,7 +14,7 @@
   <p align="center">
     <h3>给新手用户和鼠标指针制作者的图形化管理工具</h3>
     <br />
-    <a href="https://github.com/yuanyue1234/MousePointer/releases/download/v2.1.2/MousePointer_Portable.exe"><strong>下载 v2.1.2 单文件绿色版 &raquo;</strong></a>
+    <a href="https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe"><strong>下载最新版 Windows 安装器 &raquo;</strong></a>
     <br />
     <br />
     <a href="README.en.md">English</a>
@@ -49,6 +49,7 @@
 - **大小调节**：鼠标大小使用 `- / +` 和分段进度条调整，避免滑块误触。
 - **截图导出**：方案截图导出为 `.gif`，动态指针会保留动画帧。
 - **后台驻留**：支持自启动后台、隐藏任务栏、托盘保留和启动修复。
+- **安装与更新**：安装版会登记到 Windows“已安装的应用”，后台检查 GitHub Release，并在有新版本时显示更新说明。
 - **面向小白**：用图形界面完成导入、编辑、应用和打包，不依赖命令行。
 
 ## 软件截图
@@ -64,7 +65,8 @@
 ### Step 1：下载安装
 
 - GitHub Releases：
-  [下载单文件绿色版 v2.1.2](https://github.com/yuanyue1234/MousePointer/releases/download/v2.1.2/MousePointer_Portable.exe)
+  [下载 Windows 安装器](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe)
+  · [下载单文件绿色版](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Portable.exe)
 - 在线资源库：
   [打开鼠标指针资源库](https://yuanyue1234.github.io/MousePointer/resources/)
 
@@ -83,7 +85,7 @@
 ### Step 4：生成安装包
 
 - 在方案页点击生成安装包。
-- 当前绿色版下载地址固定为上面的 Release 链接。
+- 软件自身的安装器和绿色版通过 GitHub Release 发布；鼠标方案安装包仍可在方案页生成。
 
 ## 运行源码
 
@@ -102,6 +104,7 @@
 
 ```text
 release-assets\鼠标指针配置生成器_绿色程序.exe
+release-assets\鼠标指针配置生成器_安装程序.exe
 release-assets\鼠标指针配置生成器_绿色程序_快速启动版\
 release-assets\鼠标指针配置生成器_绿色程序_快速启动版.zip
 release-assets\SHA256SUMS.txt
