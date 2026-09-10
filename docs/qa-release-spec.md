@@ -6,7 +6,10 @@
 - `.\.venv\Scripts\python.exe -m unittest tests.test_cursor_metadata`
 - `git diff --check`
 - `.\scripts\build_portable.ps1 -PackageMode Both`
-- 单文件版和快速启动版分别执行 `--runtime-check`，确认内嵌 Python、PyInstaller、7-Zip 和运行目录写入均为 `OK`。
+- 确认发布目录同时包含单文件绿色版、快速启动版 ZIP、`鼠标指针配置生成器_安装程序.exe`，且 `SHA256SUMS.txt` 有三项并与实算一致。
+- 单文件版、快速启动版和安装器分别执行 `--runtime-check`，确认版本、内嵌 Python、PyInstaller、7-Zip 和运行目录写入均为 `OK`；该参数不得触发真实安装。
+- 单文件版与快速启动版必须在隔离的 `%APPDATA%` 下实际打开 Qt 主窗口，确认标题为“鼠标指针配置管理器”、日志无 `DLL load failed`/`ImportError`，并能正常关闭；`--runtime-check` 通过不能替代本项。
+- 确认快速启动版目录和 ZIP 均不包含 `_internal/icuuc.dll` 与 `_internal/icudt78.dll`，避免 Python 3.14 ICU 78 与 Qt6Core 的 Windows ICU 导入冲突。
 - `.\scripts\measure_preview_startup.ps1 -Mode OneFile` 与 `-Mode OneDir` 均应出现预览窗口且不超时。
 
 ## 手动 UI 检查
@@ -24,6 +27,7 @@
 - 实时预览工具按“预览与大小 / 应用 / 导出工具”排布；导出区可见 ZIP+INF、安装包 EXE、预览图的文字说明和三个操作入口。
 - 自动切换页只显示当前模式配置；关闭、定时、间隔、每周、输入状态五种大尺寸模式控件互斥，不显示“保存中/已保存”状态噪音。
 - 设置页分组滚动正常；`.cur/.ani` 预览关联和 `.inf` 导入关联可分别开启、关闭并显示结果提示。
+- 模拟高版本 Release 后，设置导航项出现红色 `!`；设置页顶部显示版本、更新说明、发布页和“下载并安装”按钮，文字可换行且不挤压其他设置。
 - 默认侧边栏收起；最大化或全屏后自动展开，恢复普通窗口后再次收起。
 
 ## 真机检查
@@ -39,9 +43,15 @@
 - 开启 `.cur/.ani` 关联后分别双击静态和动态指针，确认轻量预览窗口打开；关闭后确认关联恢复。
 - 导出 ZIP 后确认包含 `install.inf` 与资源；生成安装器后从干净目录安装。
 - 单文件版与快速启动版都从干净目录启动；优先把快速启动版作为日常版本验收。
+- 从干净用户环境运行安装器，确认主程序安装到 `%LOCALAPPDATA%\Programs\MouseCursorPointerManager`，桌面与开始菜单入口可启动。
+- 打开 Windows 设置“应用 > 已安装的应用”，确认能搜索到“鼠标指针配置管理器”，版本、图标和发布者正确，卸载入口可用。
+- 发布一个更高测试版本后启动已安装程序：首屏不等待网络；检测成功后出现 `!` 和 Release 更新说明；点击安装后旧进程退出、安装器完成覆盖、新版本重新打开。
+- Release 缺少 `MousePointer_Installer.exe` 时，安装版必须明确报错，不得下载绿色版覆盖安装目录。
+- 从 Windows“已安装的应用”执行卸载，确认卸载项、App Paths、程序目录和快捷方式清理；按选择保留或删除鼠标资源目录。
 
 ## 记录要求
 
 - 每次发布记录 Windows 版本、是否管理员、是否安装安全软件。
 - 真实 `.ani`、加密 RAR、多 INF 包、中文路径包必须记录样本来源。
 - 未拿到真实素材的项目只能标记为待验证，不能标记通过。
+- 安装/更新真机检查必须记录安装前版本、Release 标签、安装后版本，以及 Windows 已安装应用截图。

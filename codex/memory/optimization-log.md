@@ -559,3 +559,53 @@
 ### Git
 
 - UI and association commit: `0437f90` (`feat: expand cursor previews and refine desktop ui`).
+
+## 2026-09-10 - Version 2.5 Windows Installer And Update Notifications
+
+### Completed
+
+- Added a dedicated Windows installer artifact while reusing the tested one-file payload; installer filename or `--install` selects installation mode.
+- Added per-user HKCU Installed apps and App Paths registration with display name, version, icon, publisher, install location, uninstall command, date, and estimated size.
+- Updated uninstall to remove application registration in addition to files, shortcuts, startup state, and file associations.
+- Added installed-app detection based on the canonical `%LOCALAPPDATA%\Programs\MouseCursorPointerManager` executable path.
+- Added asynchronous installed-build GitHub Release checks after first paint. Network failures remain non-blocking and are logged once.
+- Added a red Settings navigation `!` badge and a Settings-page update card showing the Release tag, title, notes, release-page link, and explicit install action.
+- Changed manual update checks to present release information before downloading. Installed builds strictly select `MousePointer_Installer.exe`; portable builds select `MousePointer_Portable.exe`.
+- Added the installer update handoff: launch with `--wait-pid`, quit the old process, wait up to 60 seconds, install over the existing app, and reopen the installed main executable.
+- Extended the PowerShell packager and GitHub Release workflow to produce/publish the installer, portable EXE, and checksum file. README and website downloads now use the latest installer URL.
+- Fixed a Python 3.14/Qt runtime collision: bundled ICU 78 DLLs expose version-suffixed symbols while Qt6Core imports the unsuffixed Windows ICU API. A pre-PySide PyInstaller runtime hook removes the incompatible one-file extraction DLLs, and the packager removes the same DLLs from onedir output before zipping.
+- Bumped the application version to 2.5.0.
+
+### Validation
+
+- `compileall`: passed.
+- `tests.test_cursor_metadata`: passed, 41 tests run.
+- `git diff --check`: passed.
+- PowerShell parser accepted `scripts/build_portable.ps1` without errors.
+- Mocked registry tests verified Installed apps/App Paths values and uninstall cleanup without modifying the real user registry.
+- Release tests verified installed builds choose the installer asset and updater commands include `--install --wait-pid <current pid>`.
+- Offscreen Qt visual check confirmed the red navigation badge, visible update card, `v2.6.0` tag, release notes, and install button.
+- Portable EXE, installer EXE, and fast-start build all passed packaged `--runtime-check` with app version 2.5.0 and all runtime dependencies `OK`.
+- The first package passed `--runtime-check` but failed to import QtCore when opening the application, proving the runtime check was too narrow. Dependency inspection identified the ICU symbol mismatch; after the runtime-hook fix, both portable packages opened the real Qt main window without DLL/import errors.
+- Clean-profile main-window smoke measured about 11 seconds for the one-file package and 6 seconds for the fast-start package. The fast-start process closed with exit code 0; the one-file child window also closed cleanly.
+- Verified that neither the onedir folder nor its ZIP contains `icuuc.dll` or `icudt78.dll`.
+- All SHA256 values matched `release-assets/SHA256SUMS.txt`.
+
+### Artifacts
+
+- `release-assets/鼠标指针配置生成器_安装程序.exe`, 94,609,009 bytes.
+- `release-assets/鼠标指针配置生成器_绿色程序.exe`, 94,609,009 bytes.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 83,190,143 bytes.
+- Installer/portable SHA256: `DAA1A72FAF4CC70B08273D21497E0A058AA2C2C502BB44EB59958302604225A2`.
+- Fast-start ZIP SHA256: `BBC7404226E04590E6467B369542940C9ED8B4159BBDBEA130E533F078DB363F`.
+
+### Pending
+
+- Run the installer on a clean Windows user and confirm Windows Settings lists the application; this was not done automatically to avoid changing the owner's actual installation and registry.
+- Publish a higher test Release containing both standard asset names and perform the complete installed-update handoff.
+- Repeat install, update, and uninstall acceptance on Windows 10 x64 and a second Windows 11 x64 machine.
+- Consider a friendly retry state for GitHub API rate limiting; update-check failures are currently non-blocking and logged, but an unauthenticated API request can receive HTTP 403 when the shared limit is exhausted.
+
+### Git
+
+- Installer/update implementation commit: `fa454c0` (`feat: add Windows installer and update notifications`).

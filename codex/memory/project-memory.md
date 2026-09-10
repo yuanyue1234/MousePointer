@@ -17,7 +17,7 @@
 - `cursor_core.importer`: archive safety validation, zip extraction, RAR/7z helpers, import package extraction, and resource filtering.
 - `cursor_core.exporter`: standard cursor INF generation and ZIP package writing shared by ZIP/EXE export flows.
 - `cursor_core.preview`: transparent-content normalization, background removal, proportional cropping, and canvas fitting for static cursor previews.
-- `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, and `.cur/.ani` plus `.inf` file association handling.
+- `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, file associations, and per-user Installed apps/App Paths registration.
 - `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
 - `cursor_core.switching.ScheduleStateCache`: signature-based schedule cache shared by GUI, background, and tray loops to avoid repeated JSON reads.
 
@@ -30,7 +30,7 @@
 - `ui_pages.resource_page`: grid-only resource library for import, resource-only scheme browsing, preview, apply, and delete. Cards are globally newest-first, show up to 20 mapped/extra previews, and reflow responsively with adjustable 38-64px previews.
 - `ui_pages.scheme_page`: main scheme editor page for icon-only newest-first quick selection, role mapping, import, replacement resources, draggable live preview, cursor size, apply, restore, and the grouped ZIP/EXE/image export tools.
 - `ui_pages.scheme_widgets`: shared scheme/resource widgets, preview widgets, hotspot dialog, cursor row, cursor preview window, and cursor preview/chip helpers.
-- `ui_pages.settings_page`: scrollable grouped settings page for storage root, startup, tray/taskbar behavior, independent `.cur/.ani` and `.inf` associations, language, updates, and shortcuts.
+- `ui_pages.settings_page`: scrollable grouped settings page for storage root, startup, tray/taskbar behavior, file associations, language, shortcuts, and a release-notes card with explicit update installation.
 - `ui_pages.switch_page`: combined switching page with a large five-mode selector and enlarged time, timer, weekday, and input-state controls.
 - `ui_pages.time_pages`: `SchedulePage` and `TimerPage`.
 - `ui_pages.week_page`: `WeekPage`.
@@ -57,6 +57,12 @@
 - Resource-library previews render in queued batches and show all standard 17 Windows roles when present, plus extras up to 20 previews per card. The default 48px size produces four rows; users can adjust it from 38-64px. Do not restore the removed list/grid mode toggle or duplicate restore action.
 - `.cur/.ani` preview association and `.inf` import association are independent opt-in settings. Double-clicking an associated INF forwards `--import-inf <path>` to the existing GUI instance or first startup, then imports the INF parent folder through the normal importer.
 - Scheme-page create, edit, delete, package import, and folder import commands are icon-only with tooltips. Export commands stay grouped under `导出工具` with a short ZIP/EXE/preview-image explanation.
+- The application installer is the one-file payload published as `鼠标指针配置生成器_安装程序.exe` locally and `MousePointer_Installer.exe` on GitHub. Its filename/`--install` flag selects installation mode; do not create a second application implementation.
+- Installation is per-user and does not require elevation. It copies the main app and uninstaller to `%LOCALAPPDATA%\Programs\MouseCursorPointerManager`, creates desktop/Start Menu shortcuts, and registers HKCU Installed apps plus App Paths metadata. Uninstall must remove both registry trees.
+- Only the installed main executable performs the automatic GitHub Release metadata check. The check starts after first paint on a background thread, and failures are logged without delaying or interrupting startup.
+- An available update creates a red `!` badge on the Settings navigation item and a Settings-page card containing the tag, Release title/body, release-page link, and explicit download/install action.
+- Installed updates must download `MousePointer_Installer.exe`, launch it with `--wait-pid`, quit the old app, and then overwrite the installation. Portable updates continue to use the existing PowerShell replacement path.
+- GitHub Releases must contain both `MousePointer_Installer.exe` and `MousePointer_Portable.exe`; installed builds must never fall back to replacing themselves with the portable asset.
 - Static `.cur` previews must crop to visible content, preserve aspect ratio, and remove opaque GDI corner backgrounds before fitting. ANI timing/rendering remains on the existing animation path.
 - Closing exits completely by default when no automatic rule exists. Tray retention is an explicit setting; active automatic rules retain a background process.
 - The packaged default should be the onedir fast-start build. Keep the one-file build for transport compatibility because its bootloader extraction roughly doubles startup time.
@@ -68,8 +74,11 @@
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
 - Stable idle CPU is zero, but the Python/PySide6/Qt process still has a roughly 190-210MB working-set floor. Further material memory reduction requires a new shell, not more polling tweaks.
-- Latest v2.4.0 packages verified on Windows 11 x64 from code commit `0437f90`:
-  - One-file: 80,882,392 bytes; SHA256 `CEEE7AA6A7F2501B6CB7CEE33A2A1BD16BF7D0A576F002AF7EE9E3A1167CA205`.
-  - Fast-start ZIP: 83,131,708 bytes; SHA256 `38A80CF9D924307BE17ABC26140259BA340661E6E22848964DA1ADE0520B3401`.
-  - Both packaged runtime checks reported version 2.4.0, frozen mode, Python/PyInstaller, 7-Zip, and runtime writes as `OK`.
+- Latest v2.5.0 packages verified on Windows 11 x64 from code commit `fa454c0`:
+  - One-file portable: 94,609,009 bytes; SHA256 `DAA1A72FAF4CC70B08273D21497E0A058AA2C2C502BB44EB59958302604225A2`.
+  - Windows installer: 94,609,009 bytes; SHA256 `DAA1A72FAF4CC70B08273D21497E0A058AA2C2C502BB44EB59958302604225A2`.
+  - Fast-start ZIP: 83,190,143 bytes; SHA256 `BBC7404226E04590E6467B369542940C9ED8B4159BBDBEA130E533F078DB363F`.
+  - All three packaged runtime checks reported version 2.5.0, frozen mode, Python/PyInstaller, 7-Zip, and runtime writes as `OK`.
+  - The one-file and fast-start packages both opened the real Qt main window and closed cleanly; measured clean-profile startup was about 11 seconds and 6 seconds respectively on the build machine.
+- Python 3.14's bundled `icuuc.dll` exports version-suffixed ICU 78 symbols that are incompatible with Qt6Core's Windows ICU imports. The packager removes `icuuc.dll` and `icudt78.dll` from onedir output, and `scripts/pyi_rth_windows_icu.py` removes them before the PySide6 runtime hook in one-file extraction so Qt uses the compatible Windows system ICU. A successful `--runtime-check` alone cannot detect this class of Qt loading failure, so every release must also open a real main window.
 - WPF remains the recommended 3.0 shell experiment if lower memory and native Windows startup become release requirements. Port the UI first and preserve the current storage/manifest contracts; do not rewrite the working core and UI simultaneously.
