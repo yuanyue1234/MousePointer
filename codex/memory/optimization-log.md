@@ -659,6 +659,8 @@
 - Recompiled and installed the Inno package; both uninstall shortcuts resolve to `%LOCALAPPDATA%\Programs\MouseCursorPointerManager\unins000.exe`.
 - The owner's desktop organizer moved the desktop uninstall shortcut into the `常用` group immediately after creation; the installer log and resolved shortcut target confirm creation succeeded.
 - Prepared the committed v2.6.0 source and release workflow for publication with `MousePointer_Installer.exe`, `MousePointer_Portable.exe`, and `SHA256SUMS.txt`.
+- Pushed commit `37a02fe` to `master`, published tag `v2.6.0`, and completed GitHub Actions run `34623809873` successfully.
+- Verified the public `MousePointer v2.6.0` Release contains the uploaded installer, portable executable, and SHA256 manifest.
 
 ### Validation
 
@@ -666,3 +668,9 @@
 - `tests.test_cursor_metadata`: passed, 44 tests run.
 - Real installer overwrite completed with exit code 0.
 - Final local installer: 59,397,497 bytes; SHA256 `900B18CD5A8B358B5E052BC299D713A40544E6D64CFE5CC81586CB1299E58094`.
+- Public Release: `https://github.com/yuanyue1234/MousePointer/releases/tag/v2.6.0`.
+
+### Git
+
+- Desktop uninstall shortcut and release commit: `37a02fe` (`feat: add desktop uninstall shortcut`).
+- GitHub Actions release run: `34623809873` (`success`).
