@@ -609,3 +609,44 @@
 ### Git
 
 - Installer/update implementation commit: `fa454c0` (`feat: add Windows installer and update notifications`).
+
+## 2026-09-12 - Version 2.6 Native Installer And Tray Reliability
+
+### Completed
+
+- Replaced the copied one-file pseudo-installer with an Inno Setup 7 package containing the tested onedir runtime.
+- Added a standard Chinese installation wizard, destination confirmation, LZMA2 extraction progress, completion page, desktop/Start Menu shortcuts, Installed apps registration, and standard uninstaller.
+- Added a pinned, Authenticode- and SHA256-verified Inno Setup compiler bootstrap for local and GitHub Actions builds.
+- Changed installed updates to launch the Inno installer with silent close/restart parameters.
+- Added `--prepare-uninstall` to stop background processes and clean file associations, startup state, legacy registration, and shortcuts before Inno removes program files. User schemes/settings are preserved by default.
+- Fixed desktop shortcut creation for redirected desktops by reading Windows User Shell Folders instead of assuming `%USERPROFILE%\Desktop`.
+- Enabled visible tray retention by default. Closing now hides the current GUI and immediately keeps its tray icon instead of quitting and starting a second process.
+- Bumped the application version to 2.6.0 and rebuilt all release artifacts.
+
+### Validation
+
+- `compileall`: passed.
+- `tests.test_cursor_metadata`: passed, 44 tests run.
+- PowerShell parser and `git diff --check`: passed.
+- Inno script compiled successfully before the full package build; final installer metadata reports product/file version 2.6.0.
+- Real per-user silent install completed with exit code 0. The installed onedir application passed `--runtime-check`, opened the real `鼠标指针配置管理器` window, and registered version 2.6.0 under Installed apps.
+- Installer logs confirm creation of the desktop shortcut at the Windows-known desktop path. The owner's desktop organizer subsequently moved it into the `常用` group.
+- The installed first run wrote `close_to_tray=1` and `hide_taskbar_icon=0`. The packaged `--tray` entry remained alive until explicitly stopped.
+- A real silent uninstall/reinstall cycle passed: the uninstall entry was removed, user data remained, and v2.6 reinstalled successfully. One transient runtime PID file was removed during cleanup.
+- All three final artifact SHA256 values matched `release-assets/SHA256SUMS.txt`.
+
+### Artifacts
+
+- `release-assets/鼠标指针配置生成器_安装程序.exe`, 59,397,495 bytes; SHA256 `5E0056EAE66CA410B101D85C8AE07B122EE88F6C5B91C22A8A87D65B879E27A9`.
+- `release-assets/鼠标指针配置生成器_绿色程序.exe`, 94,611,344 bytes; SHA256 `3CB03A78D8B0668961351FA78DD928F382A24E10154235E01291A4673673E4FB`.
+- `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 83,191,641 bytes; SHA256 `ECC5B280F6D2650EFD293337F2939C72843EF1BE1A403C8897F4DD66147BA75E`.
+
+### Pending
+
+- Manually walk through the visible installer and uninstaller pages once; the Windows UI automation service was unavailable, while script compilation and silent real-machine install/uninstall passed.
+- Manually close the visible main window and confirm the notification-area icon can reopen it and its Exit command terminates the process. The close path is unit-tested and the tray process is live-tested, but the unavailable Windows UI automation service could not click the title-bar close button.
+- Repeat install, tray, update, and uninstall acceptance on Windows 10 x64 and a second Windows 11 x64 machine.
+
+### Git
+
+- Installer/tray implementation commit: `c439f73` (`feat: add native installer and reliable tray behavior`).
