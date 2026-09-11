@@ -89,7 +89,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 APP_PUBLISHER = "MousePointer"
@@ -564,7 +564,7 @@ def launch_update_replacer(downloaded: Path) -> None:
         raise RuntimeError("源码运行模式不能自动替换程序，请使用打包后的 EXE。")
     if is_installed_application():
         subprocess.Popen(
-            [str(downloaded), "--install", "--wait-pid", str(os.getpid())],
+            [str(downloaded), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
             cwd=str(downloaded.parent),
         )
         return
@@ -1147,7 +1147,7 @@ def hide_taskbar_icon_enabled() -> bool:
 
 
 def close_to_tray_enabled() -> bool:
-    return setting_enabled(CLOSE_TO_TRAY_KEY, False)
+    return setting_enabled(CLOSE_TO_TRAY_KEY, True)
 
 
 def startup_command() -> list[str]:
@@ -1512,6 +1512,15 @@ def main() -> None:
     if "--runtime-check" in sys.argv:
         run_runtime_check()
         return
+    if "--prepare-uninstall" in sys.argv:
+        try:
+            prepare_application_uninstall()
+        except Exception as exc:
+            log_error("卸载前清理失败", exc)
+        return
+    if "--installed-first-run" in sys.argv:
+        set_setting_enabled(CLOSE_TO_TRAY_KEY, True)
+        set_setting_enabled("hide_taskbar_icon", False)
     if "--preview-cursor" in sys.argv:
         try:
             index = sys.argv.index("--preview-cursor")
@@ -1862,7 +1871,17 @@ def load_schedule_state() -> tuple[list[dict[str, str]], dict[str, str]]:
 
 
 def desktop_folder() -> Path:
-    return Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
+    fallback = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            raw, _ = winreg.QueryValueEx(key, "Desktop")
+        resolved = Path(os.path.expandvars(str(raw)))
+        return resolved if str(resolved).strip() else fallback
+    except OSError:
+        return fallback
 
 
 def start_menu_folder() -> Path:
@@ -1950,6 +1969,8 @@ def install_application() -> None:
             set_auto_start(True)
         except Exception as exc:
             log_error("刷新安装版自启动失败", exc)
+    set_setting_enabled(CLOSE_TO_TRAY_KEY, True)
+    set_setting_enabled("hide_taskbar_icon", False)
     native_message("安装完成", f"{APP_NAME} {APP_VERSION} 已安装到：\n{INSTALL_ROOT}\n\nWindows 已登记此应用，桌面和开始菜单快捷方式已创建。")
     subprocess.Popen([str(main_exe)], cwd=str(INSTALL_ROOT))
 
@@ -2013,6 +2034,17 @@ def uninstall_application() -> None:
     except Exception as exc:
         log_error("卸载失败", exc)
         native_message("卸载失败", str(exc), 0x10)
+
+
+def prepare_application_uninstall() -> None:
+    """Release runtime state before the standard installer removes program files."""
+    unregister_cursor_file_associations()
+    unregister_inf_file_association()
+    core_windows.unregister_installed_application(installed_main_exe().name)
+    set_auto_start(False)
+    terminate_background_process()
+    terminate_tray_process()
+    remove_app_shortcuts()
 
 
 def ani_frame_paths(path: Path) -> list[Path]:

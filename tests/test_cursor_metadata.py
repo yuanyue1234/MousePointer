@@ -347,10 +347,10 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 class CursorMetadataTests(unittest.TestCase):
     def test_installed_release_uses_installer_asset_and_exposes_release_notes(self) -> None:
         release = {
-            "tag_name": "v2.6.0",
-            "name": "Version 2.6",
+            "tag_name": "v2.7.0",
+            "name": "Version 2.7",
             "body": "New installer support.\n\n- Fixed updates",
-            "html_url": "https://example.com/releases/v2.6.0",
+            "html_url": "https://example.com/releases/v2.7.0",
             "assets": [
                 {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe"},
                 {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe"},
@@ -373,10 +373,16 @@ class CursorMetadataTests(unittest.TestCase):
         build_script = (Path(__file__).parents[1] / "scripts" / "build_portable.ps1").read_text(encoding="utf-8-sig")
         workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         runtime_hook = (Path(__file__).parents[1] / "scripts" / "pyi_rth_windows_icu.py").read_text(encoding="utf-8")
+        installer_script = (Path(__file__).parents[1] / "scripts" / "installer.iss").read_text(encoding="utf-8")
         self.assertIn("$installerFile", build_script)
+        self.assertIn("prepare_inno_setup.ps1", build_script)
         self.assertIn("--runtime-hook", build_script)
         self.assertIn("icuuc.dll", build_script)
         self.assertIn("icudt78.dll", runtime_hook)
+        self.assertIn("Compression=lzma2/max", installer_script)
+        self.assertIn("{autodesktop}", installer_script)
+        self.assertIn("--prepare-uninstall", installer_script)
+        self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)
 
     def test_installed_update_launches_installer_after_current_process_exits(self) -> None:
@@ -391,11 +397,30 @@ class CursorMetadataTests(unittest.TestCase):
                 backend.launch_update_replacer(installer)
             command = popen.call_args.args[0]
             self.assertEqual(command[0], str(installer))
-            self.assertIn("--install", command)
-            self.assertIn("--wait-pid", command)
-            self.assertIn(str(os.getpid()), command)
+            self.assertIn("/SILENT", command)
+            self.assertIn("/CLOSEAPPLICATIONS", command)
+            self.assertIn("/RESTARTAPPLICATIONS", command)
         finally:
             backend.IS_FROZEN = old_frozen
+
+    def test_close_to_tray_is_enabled_by_default(self) -> None:
+        with mock.patch.object(backend, "load_settings", return_value={}):
+            self.assertTrue(backend.close_to_tray_enabled())
+
+    def test_desktop_folder_uses_windows_redirected_location(self) -> None:
+        class FakeKey:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        redirected = str(Path(tempfile.gettempdir()) / "OneDrive" / "Desktop")
+        with (
+            mock.patch.object(backend.winreg, "OpenKey", return_value=FakeKey()),
+            mock.patch.object(backend.winreg, "QueryValueEx", return_value=(redirected, 2)),
+        ):
+            self.assertEqual(backend.desktop_folder(), Path(redirected))
 
     def test_scheme_page_opens_newest_scheme_with_quick_picker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -509,6 +534,30 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertEqual(close_runtime_mode(True, False, False), "background")
         self.assertEqual(close_runtime_mode(False, True, False), "tray")
         self.assertEqual(close_runtime_mode(False, True, True), "background")
+
+    def test_close_to_tray_hides_current_window_without_spawning_replacement(self) -> None:
+        class FakeEvent:
+            ignored = False
+
+            def ignore(self):
+                self.ignored = True
+
+        tray = mock.Mock()
+        window = mock.Mock()
+        window.exiting = False
+        window.backend.close_to_tray_enabled.return_value = True
+        window.backend.hide_taskbar_icon_enabled.return_value = False
+        window.scheduleStateCache.load.return_value = ([], {})
+        window.trayIcon = tray
+        event = FakeEvent()
+
+        MousePointerFluentWindow.closeEvent(window, event)
+
+        self.assertTrue(event.ignored)
+        window.hide.assert_called_once_with()
+        tray.show.assert_called_once_with()
+        tray.showMessage.assert_called_once()
+        window.backend.start_tray_process.assert_not_called()
 
     def test_cursor_kind_badge_only_marks_cur_and_ani(self) -> None:
         self.assertEqual(cursor_kind_badge(Path("busy.ani")), "动")

@@ -57,14 +57,14 @@
 - Resource-library previews render in queued batches and show all standard 17 Windows roles when present, plus extras up to 20 previews per card. The default 48px size produces four rows; users can adjust it from 38-64px. Do not restore the removed list/grid mode toggle or duplicate restore action.
 - `.cur/.ani` preview association and `.inf` import association are independent opt-in settings. Double-clicking an associated INF forwards `--import-inf <path>` to the existing GUI instance or first startup, then imports the INF parent folder through the normal importer.
 - Scheme-page create, edit, delete, package import, and folder import commands are icon-only with tooltips. Export commands stay grouped under `导出工具` with a short ZIP/EXE/preview-image explanation.
-- The application installer is the one-file payload published as `鼠标指针配置生成器_安装程序.exe` locally and `MousePointer_Installer.exe` on GitHub. Its filename/`--install` flag selects installation mode; do not create a second application implementation.
-- Installation is per-user and does not require elevation. It copies the main app and uninstaller to `%LOCALAPPDATA%\Programs\MouseCursorPointerManager`, creates desktop/Start Menu shortcuts, and registers HKCU Installed apps plus App Paths metadata. Uninstall must remove both registry trees.
+- The application installer is an Inno Setup package published as `鼠标指针配置生成器_安装程序.exe` locally and `MousePointer_Installer.exe` on GitHub. It LZMA2-compresses the tested onedir build and provides a standard wizard, progress UI, shortcuts, and uninstaller; do not return to cloning the one-file executable as the installer.
+- Installation is per-user and does not require elevation. It extracts the fast-start build to `%LOCALAPPDATA%\Programs\MouseCursorPointerManager`, creates desktop/Start Menu shortcuts using Windows known folders, and lets Inno Setup register Installed apps. The application performs association/runtime cleanup through `--prepare-uninstall`; user schemes and settings are preserved by default.
 - Only the installed main executable performs the automatic GitHub Release metadata check. The check starts after first paint on a background thread, and failures are logged without delaying or interrupting startup.
 - An available update creates a red `!` badge on the Settings navigation item and a Settings-page card containing the tag, Release title/body, release-page link, and explicit download/install action.
-- Installed updates must download `MousePointer_Installer.exe`, launch it with `--wait-pid`, quit the old app, and then overwrite the installation. Portable updates continue to use the existing PowerShell replacement path.
+- Installed updates must download `MousePointer_Installer.exe`, launch it with Inno Setup silent close/restart parameters, quit the old app, and then overwrite the installation. Portable updates continue to use the existing PowerShell replacement path.
 - GitHub Releases must contain both `MousePointer_Installer.exe` and `MousePointer_Portable.exe`; installed builds must never fall back to replacing themselves with the portable asset.
 - Static `.cur` previews must crop to visible content, preserve aspect ratio, and remove opaque GDI corner backgrounds before fitting. ANI timing/rendering remains on the existing animation path.
-- Closing exits completely by default when no automatic rule exists. Tray retention is an explicit setting; active automatic rules retain a background process.
+- Closing hides the current GUI into the visible tray by default. It must not quit and spawn a second tray process. Users can explicitly disable tray retention; active automatic rules still retain a background process when the tray is disabled.
 - The packaged default should be the onedir fast-start build. Keep the one-file build for transport compatibility because its bootloader extraction roughly doubles startup time.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
@@ -74,11 +74,10 @@
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
 - `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
 - Stable idle CPU is zero, but the Python/PySide6/Qt process still has a roughly 190-210MB working-set floor. Further material memory reduction requires a new shell, not more polling tweaks.
-- Latest v2.5.0 packages verified on Windows 11 x64 from code commit `fa454c0`:
-  - One-file portable: 94,609,009 bytes; SHA256 `DAA1A72FAF4CC70B08273D21497E0A058AA2C2C502BB44EB59958302604225A2`.
-  - Windows installer: 94,609,009 bytes; SHA256 `DAA1A72FAF4CC70B08273D21497E0A058AA2C2C502BB44EB59958302604225A2`.
-  - Fast-start ZIP: 83,190,143 bytes; SHA256 `BBC7404226E04590E6467B369542940C9ED8B4159BBDBEA130E533F078DB363F`.
-  - All three packaged runtime checks reported version 2.5.0, frozen mode, Python/PyInstaller, 7-Zip, and runtime writes as `OK`.
-  - The one-file and fast-start packages both opened the real Qt main window and closed cleanly; measured clean-profile startup was about 11 seconds and 6 seconds respectively on the build machine.
+- Latest v2.6.0 packages verified on Windows 11 x64:
+  - One-file portable: 94,611,344 bytes; SHA256 `3CB03A78D8B0668961351FA78DD928F382A24E10154235E01291A4673673E4FB`.
+  - Windows installer: 59,397,495 bytes; SHA256 `5E0056EAE66CA410B101D85C8AE07B122EE88F6C5B91C22A8A87D65B879E27A9`.
+  - Fast-start ZIP: 83,191,641 bytes; SHA256 `ECC5B280F6D2650EFD293337F2939C72843EF1BE1A403C8897F4DD66147BA75E`.
+  - The real installer completed per-user installation, registered version 2.6.0 in Installed apps, installed the onedir runtime, and launched the main window. The independent tray entry remained alive until explicitly stopped.
 - Python 3.14's bundled `icuuc.dll` exports version-suffixed ICU 78 symbols that are incompatible with Qt6Core's Windows ICU imports. The packager removes `icuuc.dll` and `icudt78.dll` from onedir output, and `scripts/pyi_rth_windows_icu.py` removes them before the PySide6 runtime hook in one-file extraction so Qt uses the compatible Windows system ICU. A successful `--runtime-check` alone cannot detect this class of Qt loading failure, so every release must also open a real main window.
 - WPF remains the recommended 3.0 shell experiment if lower memory and native Windows startup become release requirements. Port the UI first and preserve the current storage/manifest contracts; do not rewrite the working core and UI simultaneously.

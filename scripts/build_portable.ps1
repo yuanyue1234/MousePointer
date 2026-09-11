@@ -17,6 +17,7 @@ $python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { "python
 $exeName = Join-Chars @(0x9F20, 0x6807, 0x6307, 0x9488, 0x914D, 0x7F6E, 0x751F, 0x6210, 0x5668, 0x005F, 0x7EFF, 0x8272, 0x7A0B, 0x5E8F)
 $exeFile = "$exeName.exe"
 $installerFile = (Join-Chars @(0x9F20, 0x6807, 0x6307, 0x9488, 0x914D, 0x7F6E, 0x751F, 0x6210, 0x5668, 0x005F, 0x5B89, 0x88C5, 0x7A0B, 0x5E8F)) + ".exe"
+$installerBase = [System.IO.Path]::GetFileNameWithoutExtension($installerFile)
 $fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A8, 0x7248))
 $fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
@@ -30,6 +31,10 @@ $iconFinalName = "icon" + (Join-Chars @(0x7EC8)) + ".png"
 & $python --version | Out-Host
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to run Python: $python"
+}
+$appVersion = (& $python -c "import main; print(main.APP_VERSION)").Trim()
+if (-not $appVersion) {
+    throw "Unable to read application version."
 }
 
 function Remove-InWorkspace {
@@ -141,16 +146,6 @@ if ($PackageMode -in @("OneFile", "Both")) {
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
-    $releaseInstaller = Join-Path $releaseDir $installerFile
-    Copy-Item -LiteralPath $distExe -Destination $releaseInstaller -Force
-    $installerHash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseInstaller
-    $results += [PSCustomObject]@{
-        Kind = "installer"
-        Path = $releaseInstaller
-        ReleaseName = $installerFile
-        SizeMB = [math]::Round((Get-Item -LiteralPath $releaseInstaller).Length / 1MB, 2)
-        SHA256 = $installerHash.Hash
-    }
 }
 
 if ($PackageMode -in @("OneDir", "Both")) {
@@ -174,6 +169,29 @@ if ($PackageMode -in @("OneDir", "Both")) {
         ReleaseName = $fastZipFile
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseFastZip).Length / 1MB, 2)
         SHA256 = $hash.Hash
+    }
+
+    $prepareOutput = @(& (Join-Path $PSScriptRoot "prepare_inno_setup.ps1"))
+    $iscc = [string]$prepareOutput[-1]
+    if (-not (Test-Path -LiteralPath $iscc)) {
+        throw "Inno Setup compiler was not found: $iscc"
+    }
+    $installerScript = Join-Path $PSScriptRoot "installer.iss"
+    & $iscc "/Qp" "/DAppVersion=$appVersion" "/DSourceDir=$releaseFastDir" "/DOutputDir=$releaseDir" "/DOutputBase=$installerBase" $installerScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "Inno Setup build failed."
+    }
+    $releaseInstaller = Join-Path $releaseDir $installerFile
+    if (-not (Test-Path -LiteralPath $releaseInstaller)) {
+        throw "Missing installer executable: $releaseInstaller"
+    }
+    $installerHash = Get-FileHash -Algorithm SHA256 -LiteralPath $releaseInstaller
+    $results += [PSCustomObject]@{
+        Kind = "installer"
+        Path = $releaseInstaller
+        ReleaseName = $installerFile
+        SizeMB = [math]::Round((Get-Item -LiteralPath $releaseInstaller).Length / 1MB, 2)
+        SHA256 = $installerHash.Hash
     }
 }
 

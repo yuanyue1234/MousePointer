@@ -511,7 +511,18 @@ class MousePointerFluentWindow(FluentWindow):
             close_to_tray = self.backend.close_to_tray_enabled()
             mode = close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
             if mode == "tray":
-                self.backend.start_tray_process()
+                self.createTrayIcon()
+                self.hide()
+                if self.trayIcon:
+                    self.trayIcon.show()
+                    self.trayIcon.showMessage(
+                        self.backend.APP_NAME,
+                        "程序仍在后台运行，单击托盘图标可重新打开。",
+                        QSystemTrayIcon.Information,
+                        2200,
+                    )
+                event.ignore()
+                return
             elif mode == "background":
                 self.backend.start_background_process()
             if self.trayIcon:
