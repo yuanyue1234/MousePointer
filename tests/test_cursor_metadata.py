@@ -381,6 +381,7 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertIn("icudt78.dll", runtime_hook)
         self.assertIn("Compression=lzma2/max", installer_script)
         self.assertIn("{autodesktop}", installer_script)
+        self.assertIn('Name: "{autodesktop}\\卸载 {#AppName}"', installer_script)
         self.assertIn("--prepare-uninstall", installer_script)
         self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)

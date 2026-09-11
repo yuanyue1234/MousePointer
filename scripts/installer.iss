@@ -61,6 +61,7 @@ Type: files; Name: "{app}\卸载鼠标指针配置管理器.exe"
 
 [Icons]
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\卸载 {#AppName}"; Filename: "{uninstallexe}"
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
 

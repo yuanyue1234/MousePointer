@@ -637,7 +637,7 @@
 
 ### Artifacts
 
-- `release-assets/鼠标指针配置生成器_安装程序.exe`, 59,397,495 bytes; SHA256 `5E0056EAE66CA410B101D85C8AE07B122EE88F6C5B91C22A8A87D65B879E27A9`.
+- `release-assets/鼠标指针配置生成器_安装程序.exe`, 59,397,497 bytes; SHA256 `900B18CD5A8B358B5E052BC299D713A40544E6D64CFE5CC81586CB1299E58094`.
 - `release-assets/鼠标指针配置生成器_绿色程序.exe`, 94,611,344 bytes; SHA256 `3CB03A78D8B0668961351FA78DD928F382A24E10154235E01291A4673673E4FB`.
 - `release-assets/鼠标指针配置生成器_绿色程序_快速启动版.zip`, 83,191,641 bytes; SHA256 `ECC5B280F6D2650EFD293337F2939C72843EF1BE1A403C8897F4DD66147BA75E`.
 
@@ -650,3 +650,19 @@
 ### Git
 
 - Installer/tray implementation commit: `c439f73` (`feat: add native installer and reliable tray behavior`).
+
+## 2026-09-12 - Desktop Uninstall Shortcut And v2.6 Release
+
+### Completed
+
+- Added an explicit desktop `卸载 鼠标指针配置管理器` shortcut in addition to the existing Start Menu and Installed apps uninstall entries.
+- Recompiled and installed the Inno package; both uninstall shortcuts resolve to `%LOCALAPPDATA%\Programs\MouseCursorPointerManager\unins000.exe`.
+- The owner's desktop organizer moved the desktop uninstall shortcut into the `常用` group immediately after creation; the installer log and resolved shortcut target confirm creation succeeded.
+- Prepared the committed v2.6.0 source and release workflow for publication with `MousePointer_Installer.exe`, `MousePointer_Portable.exe`, and `SHA256SUMS.txt`.
+
+### Validation
+
+- `compileall`: passed.
+- `tests.test_cursor_metadata`: passed, 44 tests run.
+- Real installer overwrite completed with exit code 0.
+- Final local installer: 59,397,497 bytes; SHA256 `900B18CD5A8B358B5E052BC299D713A40544E6D64CFE5CC81586CB1299E58094`.

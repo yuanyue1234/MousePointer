@@ -67,7 +67,7 @@
 - GitHub Releases:  
   [Download the Windows installer](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe)
   · [Download the single-file portable build](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Portable.exe)
-- The Windows installer provides a standard wizard, destination selection, extraction progress, desktop and Start Menu shortcuts, and a normal Windows uninstall entry. The installed application uses the fast-start directory layout.
+- The Windows installer provides a standard wizard, destination selection, extraction progress, desktop and Start Menu shortcuts for the application and uninstaller, and a normal Windows uninstall entry. The installed application uses the fast-start directory layout.
 - Online resource library:  
   [Open cursor resource library](https://yuanyue1234.github.io/MousePointer/resources/)
 

@@ -67,7 +67,7 @@
 - GitHub Releases：
   [下载 Windows 安装器](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Installer.exe)
   · [下载单文件绿色版](https://github.com/yuanyue1234/MousePointer/releases/latest/download/MousePointer_Portable.exe)
-- Windows 安装器提供标准安装向导、路径确认、解压进度、桌面与开始菜单快捷方式以及系统卸载入口；安装后的程序使用快速启动结构。
+- Windows 安装器提供标准安装向导、路径确认、解压进度、桌面与开始菜单的主程序/卸载快捷方式，以及系统卸载入口；安装后的程序使用快速启动结构。
 - 在线资源库：
   [打开鼠标指针资源库](https://yuanyue1234.github.io/MousePointer/resources/)
 
