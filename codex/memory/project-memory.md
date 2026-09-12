@@ -10,6 +10,14 @@
 - Retain the existing bundled Python/PyInstaller export runtime. The proposed shared theme-installer entry/core must also ship as trusted build-source resources, generated from the same commit, so packaged managers can still export offline without a system Python or development checkout.
 - The acceptance plan contains 108 numbered cases and measured performance gates. All future 2.7 implementation/acceptance statuses remain pending. WPF is a later measured prototype, not an approved immediate rewrite.
 
+## v2.7 Implementation Progress
+
+- Work began on branch `codex/v2.7-editor-stability`. The planning baseline was committed as `be6de1c`.
+- T1 replacement-state implementation is complete in the working branch: `cursor_core.editor_state` owns pure replace/unassign/resource identity operations, and picker/drop/pool paths in `SchemePage` use the same mutation path.
+- Replacement validation now rejects damaged resources before state mutation while accepting all 244 current-library resources. Validation sniffs CUR/ANI signatures because one real `.cur` file contains RIFF/ACON ANI data; it also tolerates the exact full-file RIFF size variant present in the library.
+- Automated T1 evidence is in `tests/test_editor_state.py`, `tests/test_cursor_metadata.py`, and `docs/validation/v2.7-baseline.md`. The combined suite passed 53 tests; packaged/manual acceptance remains pending.
+- T2-T9 remain unimplemented. In particular, autosave is still synchronous and full-directory based until T2/T3 replace it; T1 prevents the known picker data loss but is not the performance fix.
+
 ## Current Architecture
 
 - Product path remains the Python desktop application.

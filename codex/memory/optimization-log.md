@@ -706,3 +706,34 @@
 
 - Audit baseline: `c79f76ecd8bd4d928162f649782e7460bf0402fa` (`docs: record v2.6 release publication`).
 - This turn prepares documentation-only working-tree changes. No new application commit, tag or Release was created.
+
+## 2026-09-12 - v2.7 T0 Baseline And T1 Replacement Safety
+
+### Completed
+
+- Created branch `codex/v2.7-editor-stability` and committed the approved plan separately.
+- Added `cursor_core/editor_state.py` with pure replacement, unassignment, resource equality and pool de-duplication operations.
+- Routed file-picker and row/pool drop replacements through one `SchemePage.applyFileToRole` path. Displaced resources return to the pool and target-role hotspot overrides are cleared when the material changes.
+- Added replacement-time byte validation for images, CUR and ANI. CUR/ANI are detected by signature to preserve a real ANI resource with a `.cur` name; actual full-file RIFF-size variants are accepted.
+- Added a true temporary-library save test proving B is persisted as the role, A is persisted under extras, stale hotspot data is removed and the external incoming file is unchanged.
+- Added `docs/validation/v2.7-baseline.md` with environment, commands, evidence and unexecuted gates.
+
+### Validation
+
+- Baseline compileall passed.
+- Baseline `tests.test_cursor_metadata`: 44 passed in 4.144s.
+- T1 combined `tests.test_editor_state tests.test_cursor_metadata`: 53 passed in 7.611s.
+- Read-only compatibility scan: 244 configured-library cursor/image resources checked, 0 rejected. No user resource was modified.
+- `git diff --check` passed before the stage commit, aside from expected line-ending notices.
+
+### Pending
+
+- T2 incremental scheme store and strict manifest lifecycle.
+- T3 snapshot/save queue and cross-page library changes.
+- T4-T9 native hotspot/preview, performance, layout, applied snapshots, package registration and release acceptance.
+- Q01-Q08 final packaged GUI walkthrough; automated coverage exists but is not a substitute for mouse interaction acceptance.
+
+### Git
+
+- Plan commit: `be6de1c` (`docs: plan v2.7 editor stability work`).
+- T1 code commit: `85925f8` (`fix: preserve displaced cursors across replacement paths`).
