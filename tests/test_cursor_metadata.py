@@ -832,7 +832,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             scheme = backend.SCHEME_LIBRARY / "Resource Only"
             extras = scheme / "extras"
             extras.mkdir(parents=True)
-            (extras / "arrow.cur").write_bytes(b"cur")
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), extras / "arrow.cur", backend.ROLE_BY_REG["Arrow"], 16)
             backend.write_json_atomic(scheme / "scheme.json", {
                 "name": "Resource Only",
                 "files": {},
@@ -853,6 +853,113 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 self.assertEqual(manifest["files"], {"Arrow": "arrow.cur"})
                 self.assertFalse(manifest.get("resource_only", False))
                 self.assertIn("Resource Only", page.schemeNames())
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_picker_replacement_preserves_displaced_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source_dir = Path(tmp) / "source"
+            source_dir.mkdir()
+            old_cursor = source_dir / "old.cur"
+            incoming = source_dir / "incoming.cur"
+            old_cursor.write_bytes(b"old cursor")
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            backend.apply_storage_root(storage)
+            page = SchemePage(backend, open_file_name=lambda *_args: str(incoming))
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = [incoming]
+                page.hotspots = {"Arrow": (0.8, 0.9)}
+                with (
+                    mock.patch.object(page.rows["Arrow"], "setPath") as set_path,
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "autoSaveCurrentScheme") as auto_save,
+                ):
+                    page.pickFileForRole("Arrow")
+
+                self.assertEqual(page.selected["Arrow"], incoming)
+                self.assertEqual(page.extraFiles, [old_cursor])
+                self.assertNotIn("Arrow", page.hotspots)
+                set_path.assert_called_once_with(incoming)
+                auto_save.assert_called_once_with()
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_replacement_rejects_filtered_file_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            old_cursor = Path(tmp) / "old.cur"
+            invalid = Path(tmp) / "notes.pdf"
+            old_cursor.write_bytes(b"old cursor")
+            invalid.write_bytes(b"not a cursor")
+            backend.apply_storage_root(storage)
+            page = SchemePage(backend)
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = []
+                page.hotspots = {"Arrow": (0.2, 0.3)}
+                with mock.patch.object(page, "autoSaveCurrentScheme") as auto_save:
+                    page.applyFileToRole("Arrow", invalid)
+
+                self.assertEqual(page.selected, {"Arrow": old_cursor})
+                self.assertEqual(page.extraFiles, [])
+                self.assertEqual(page.hotspots, {"Arrow": (0.2, 0.3)})
+                self.assertIn("文档", page.status.text())
+                auto_save.assert_not_called()
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_replacement_persists_old_cursor_as_extra_without_touching_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source_dir = Path(tmp) / "source"
+            source_dir.mkdir()
+            incoming = source_dir / "incoming.cur"
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "green"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            incoming_bytes = incoming.read_bytes()
+            backend.apply_storage_root(storage)
+            scheme_dir = backend.SCHEME_LIBRARY / "Replacement Test"
+            scheme_dir.mkdir(parents=True)
+            old_cursor = scheme_dir / "old.cur"
+            old_bytes = b"old cursor bytes"
+            old_cursor.write_bytes(old_bytes)
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "Replacement Test",
+                "files": {"Arrow": "old.cur"},
+                "hotspots": {"Arrow": [0.8, 0.9]},
+            })
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                self.assertEqual(page.schemeBox.currentText(), "Replacement Test")
+                with (
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "updateFirstRunState"),
+                    mock.patch.object(page, "syncSchemePicker"),
+                ):
+                    page.applyFileToRole("Arrow", incoming)
+
+                self.assertEqual(page.selected["Arrow"].read_bytes(), incoming_bytes, page.status.text())
+                self.assertNotIn("失败", page.status.text(), page.status.text())
+                self.assertEqual(page.selected["Arrow"].parent, scheme_dir)
+                saved_dir, manifest = backend.scheme_manifest_data("Replacement Test")
+                self.assertEqual((saved_dir / manifest["files"]["Arrow"]).read_bytes(), incoming_bytes)
+                self.assertEqual(len(manifest.get("extras", [])), 1)
+                self.assertEqual((saved_dir / manifest["extras"][0]).read_bytes(), old_bytes)
+                self.assertNotIn("Arrow", manifest.get("hotspots", {}))
+                self.assertEqual(incoming.read_bytes(), incoming_bytes)
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)

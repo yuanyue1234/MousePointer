@@ -41,7 +41,8 @@ from qfluentwidgets import (
     ToolButton,
 )
 
-from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS
+from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, unassign_role
+from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS, replacement_resource_content_reason
 from cursor_core.preview import fit_alpha_to_canvas
 
 from .common import TaskSignal
@@ -838,13 +839,7 @@ class SchemePage(QWidget):
     def appendExtraResource(self, path: Path) -> None:
         if not path.exists() or path.suffix.lower() not in EXTRA_RESOURCE_EXTS:
             return
-        try:
-            resolved = path.resolve()
-            if any(item.exists() and item.resolve() == resolved for item in self.extraFiles):
-                return
-        except Exception:
-            pass
-        self.extraFiles.append(path)
+        self.extraFiles = list(append_unique_resource(self.extraFiles, path))
 
     def removeExtraResource(self, path: Path) -> None:
         try:
@@ -980,29 +975,40 @@ class SchemePage(QWidget):
         self.updateExtraBox()
 
     def applyFileToRole(self, reg_name: str, path: Path) -> None:
-        old_path = self.selected.get(reg_name)
-        if old_path and old_path.exists():
-            try:
-                if old_path.resolve() != path.resolve():
-                    self.appendExtraResource(old_path)
-            except Exception:
-                self.appendExtraResource(old_path)
-        self.selected[reg_name] = path
+        path = Path(path)
+        role = self.backend.ROLE_BY_REG.get(reg_name)
+        if role is None or reg_name not in self.rows:
+            self.status.setText(f"无法替换：未知鼠标角色 {reg_name}")
+            return
+        reason = self.resource_filter_reason(path)
+        if not reason:
+            reason = replacement_resource_content_reason(path)
+        if reason:
+            self.status.setText(f"无法替换 {role.label}：{reason}")
+            return
+        mutation = replace_role(self.selected, self.extraFiles, self.hotspots, reg_name, path)
+        if not mutation.changed:
+            self.status.setText(f"未更改：{role.label} 已使用此鼠标指针")
+            return
+        self.selected = mutation.selected
+        self.extraFiles = list(mutation.extras)
+        self.hotspots = mutation.hotspots
         self.rows[reg_name].setPath(path)
-        self.removeExtraFromMemory(path)
         self.updateExtraBox()
         self.updateLargePreview(reg_name)
-        self.status.setText(f"已替换：{self.backend.ROLE_BY_REG[reg_name].label}")
+        self.status.setText(f"已替换：{role.label}")
         self.autoSaveCurrentScheme()
 
     def unassignRoleToPool(self, reg_name: str) -> None:
         role = self.backend.ROLE_BY_REG.get(reg_name)
-        path = self.selected.pop(reg_name, None)
-        if path and path.exists():
-            self.appendExtraResource(path)
+        mutation = unassign_role(self.selected, self.extraFiles, self.hotspots, reg_name)
+        if not mutation.changed:
+            return
+        self.selected = mutation.selected
+        self.extraFiles = list(mutation.extras)
+        self.hotspots = mutation.hotspots
         if reg_name in self.rows:
             self.rows[reg_name].setPath(None)
-        self.hotspots.pop(reg_name, None)
         self.updateExtraBox()
         self.updateLargePreview(reg_name)
         label = role.label if role else reg_name
@@ -1010,11 +1016,7 @@ class SchemePage(QWidget):
         self.autoSaveCurrentScheme()
 
     def removeExtraFromMemory(self, path: Path) -> None:
-        try:
-            target = path.resolve()
-            self.extraFiles = [item for item in self.extraFiles if not (item.exists() and item.resolve() == target)]
-        except Exception:
-            self.extraFiles = [item for item in self.extraFiles if item != path]
+        self.extraFiles = list(remove_resource(self.extraFiles, path))
 
     def editHotspotForRole(self, reg_name: str) -> None:
         role = self.backend.ROLE_BY_REG.get(reg_name)
@@ -1141,11 +1143,7 @@ class SchemePage(QWidget):
         )
         if not file_name:
             return
-        path = Path(file_name)
-        self.selected[reg_name] = path
-        self.rows[reg_name].setPath(path)
-        self.updateLargePreview(reg_name)
-        self.autoSaveCurrentScheme()
+        self.applyFileToRole(reg_name, Path(file_name))
 
     def beginImportBatch(self) -> None:
         self.importSkipped = []

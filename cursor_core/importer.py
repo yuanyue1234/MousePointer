@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import struct
 import subprocess
 import zipfile
 from pathlib import Path
@@ -171,6 +172,69 @@ def resource_filter_reason(path: Path) -> str:
     return ""
 
 
+def _cur_content_reason(data: bytes) -> str:
+    if len(data) < 6:
+        return "CUR 文件头不完整"
+    reserved, image_type, count = struct.unpack_from("<HHH", data, 0)
+    table_end = 6 + count * 16
+    if reserved != 0 or image_type != 2 or count <= 0 or table_end > len(data):
+        return "CUR 目录无效"
+    for index in range(count):
+        offset = 6 + index * 16
+        image_size, image_offset = struct.unpack_from("<II", data, offset + 8)
+        if image_size <= 0 or image_offset < table_end or image_offset + image_size > len(data):
+            return "CUR 图像数据不完整"
+    return ""
+
+
+def _ani_content_reason(data: bytes) -> str:
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"ACON":
+        return "ANI 文件头无效"
+    riff_size = struct.unpack_from("<I", data, 4)[0]
+    # Some cursor packs store the full file length instead of the RIFF payload
+    # length. Windows accepts them, so preserve that exact form.
+    riff_end = len(data) if riff_size == len(data) else 8 + riff_size
+    if riff_size < 4 or riff_end > len(data):
+        return "ANI 数据不完整"
+    offset = 12
+    has_animation_header = False
+    while offset < riff_end:
+        if offset + 8 > riff_end:
+            return "ANI 块目录不完整"
+        chunk_id = data[offset:offset + 4]
+        chunk_size = struct.unpack_from("<I", data, offset + 4)[0]
+        chunk_end = offset + 8 + chunk_size
+        if chunk_end > riff_end:
+            return "ANI 块数据越界"
+        has_animation_header = has_animation_header or chunk_id == b"anih"
+        offset = chunk_end + (chunk_size & 1)
+    if offset != riff_end or not has_animation_header:
+        return "ANI 缺少有效动画信息"
+    return ""
+
+
+def replacement_resource_content_reason(path: Path) -> str:
+    """Validate resource bytes before an editor replacement mutates its state."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix in CURSOR_RESOURCE_EXTS:
+            data = path.read_bytes()
+            if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
+                return _ani_content_reason(data)
+            if len(data) >= 6 and data[:4] == b"\x00\x00\x02\x00":
+                return _cur_content_reason(data)
+            return f"{suffix[1:].upper()} 文件头无效"
+        if suffix in IMAGE_RESOURCE_EXTS:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                image.verify()
+            return ""
+    except Exception as exc:
+        return f"文件内容无法读取：{exc}"
+    return "不支持的资源格式"
+
+
 def extract_import_package(
     source: Path,
     *,
@@ -245,4 +309,3 @@ def extract_import_package(
     if result.returncode == 0:
         return target
     raise RuntimeError(f"无法解压 {source.name}。该文件可能不是可读取的压缩包，或 EXE 不是自解压格式。")
-
