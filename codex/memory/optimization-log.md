@@ -674,3 +674,35 @@
 
 - Desktop uninstall shortcut and release commit: `37a02fe` (`feat: add desktop uninstall shortcut`).
 - GitHub Actions release run: `34623809873` (`success`).
+
+## 2026-09-12 - v2.7 Read-Only Audit And Execution Plan
+
+### Completed
+
+- Followed the owner's planning-only request: investigated the current code and actual resource metadata without implementing application changes.
+- Created `docs/plans/v2.7-execution-plan.md`: product decisions, UI behavior, data compatibility, incremental storage, worker/state contracts, native cursor metadata, package installation, T0-T9 tasks and an AI handoff prompt.
+- Created `docs/plans/v2.7-audit-evidence.md`: seven reported issues, 25 additional findings, evidence levels, code anchors and primary documentation links.
+- Created `docs/plans/v2.7-acceptance-checklist.md`: 108 numbered cases, real Windows acceptance, failure recovery, offline package export and measured performance gates.
+- Marked the older bug-fix and architecture plans as historical and linked the new entry. Updated project memory to distinguish current behavior from pending 2.7 design.
+
+### Read-Only Evidence
+
+- The actual configured library contained 12 schemes, 256 files and about 67.05 MiB: 62 CUR and 181 ANI files. All 12 manifests were readable; no missing mapped resource was found.
+- Structured ANI inspection counted 2,172 embedded CUR frames, 145 sequence chunks and 97 rate chunks. Four persisted hotspot overrides differed from their first native frame entries.
+- The public v2.6 SHA manifest uses local Chinese filenames while the Release uses English filenames, and lists a ZIP that was not uploaded. This is documented for the release task, not changed in this turn.
+
+### Validation
+
+- Final read-only checks passed: Markdown fences and relative file/line links across all seven documentation files, 108 unique acceptance IDs, the complete T0-T9 sequence, and `git diff --check`. Only the repository's expected LF/CRLF conversion warnings were emitted. These checks validate documentation, not application behavior.
+- No application tests or performance benchmarks were rerun in this planning turn. Historical 44-test results remain historical; all 2.7 implementation and acceptance items are pending.
+- Application source, installer code, registry, Windows cursors and user schemes were left unchanged. The user's untracked `部分修改提示词整合.txt` was left untouched.
+
+### Pending
+
+- T0-T9 implementation, focused regressions, performance measurements and Win10/Win11 real-machine acceptance.
+- 2.7 candidate build and any explicitly authorized publication. The released application version remains 2.6.0.
+
+### Git
+
+- Audit baseline: `c79f76ecd8bd4d928162f649782e7460bf0402fa` (`docs: record v2.6 release publication`).
+- This turn prepares documentation-only working-tree changes. No new application commit, tag or Release was created.

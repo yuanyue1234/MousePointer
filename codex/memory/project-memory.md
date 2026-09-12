@@ -1,5 +1,15 @@
 # Project Memory
 
+## Planned Next Work (Not Implemented)
+
+- On 2026-09-12 the owner requested decisions, bug investigation, architecture and an AI-executable plan only, explicitly without application code changes.
+- The current plan is `docs/plans/v2.7-execution-plan.md`, with `v2.7-audit-evidence.md` and `v2.7-acceptance-checklist.md`. Read these before implementing the next editor changes; old bug/architecture plans now link to this entry. The architecture and compatibility notes below describe the existing implementation, not proof of correctness or a prohibition on the explicitly planned changes.
+- Read-only audit of the actual custom storage found 12 schemes, 181 ANI files, 145 ANI sequence chunks and 97 rate chunks. Four persisted ANI hotspot overrides disagreed with the first native frame entry. No user resource was modified.
+- Confirmed code paths: file-picker replacement skips the old-resource pool logic; ANI conversion ignores hotspot overrides; the live preview uses a fixed 12% offset; exported theme installers apply files but do not register the library; scheme deletion does not invalidate a loaded resource page; autosave rebuilds full directories and previews synchronously.
+- The planned direction remains Python/Qt for 2.7: incremental scheme commits, immutable editor snapshots, bounded worker tasks, native hotspot/ANI metadata, explicit click-selected preview, expandable replacement pool, shared library events, independent system-application snapshots, and theme EXE registration. None of these new plan items is implemented yet.
+- Retain the existing bundled Python/PyInstaller export runtime. The proposed shared theme-installer entry/core must also ship as trusted build-source resources, generated from the same commit, so packaged managers can still export offline without a system Python or development checkout.
+- The acceptance plan contains 108 numbered cases and measured performance gates. All future 2.7 implementation/acceptance statuses remain pending. WPF is a later measured prototype, not an approved immediate rewrite.
+
 ## Current Architecture
 
 - Product path remains the Python desktop application.
@@ -45,7 +55,7 @@
 - Imported packages no longer require INF to become applicable schemes: recognizable `.cur/.ani` or image filenames and numbered files are mapped to roles, while unmatched files remain extras.
 - INF parsing supports BOM-aware UTF-16, UTF-8/ANSI Chinese encodings, localized `[Strings.*]`, continued lines, partial filename fallback, and `CopyFiles` source renames.
 - Custom schemes can export a ZIP containing `install.inf`, assets, and extras; generated installer EXEs embed the INF and copy it beside installed cursor files.
-- GDI cursor previews must normalize an all-zero alpha channel returned by `GetDIBits`; otherwise valid `.cur/.ani` files apply correctly but render as blank UI tiles.
+- GDI previews currently normalize all-zero alpha, but the 2.7 audit found an earlier correctness issue: `GetDIBits` is called while the bitmap is still selected and its result is unchecked. Correct capture, API signatures and mask/alpha handling must precede any transparency fallback; never conceal a failed read as a valid preview.
 - Resource-only imports remain excluded from automatic switching, but they are visible in the Scheme editor so users can assign extras to cursor roles and convert them into applicable schemes.
 - Scheme directory replacement supports cross-volume staging because portable builds and user storage may live on different drive letters.
 - The main navigation is compact by default and expands automatically when the window is maximized or fullscreen.
@@ -72,8 +82,8 @@
 ## Known Gaps
 
 - System `python` lacks most project dependencies, but `.venv` now contains the pinned requirements.
-- `main.py` is now largely a compatibility bridge for extracted core behavior; further cleanup should wait for packaged app verification.
-- Stable idle CPU is zero, but the Python/PySide6/Qt process still has a roughly 190-210MB working-set floor. Further material memory reduction requires a new shell, not more polling tweaks.
+- `main.py` still contains real conversion/rendering, installer-template and system-application orchestration in addition to compatibility exports; the editor also still owns major persistence logic. The file split is not a complete separation of business state from UI.
+- Historical measurements reported near-zero idle CPU and roughly 190-210MB working set. This is not a proven minimum or a new 2.7 measurement. Reassess after bounded caches, visible-only previews and task lifecycle changes before concluding a new shell is required.
 - Latest v2.6.0 packages verified on Windows 11 x64:
   - One-file portable: 94,611,344 bytes; SHA256 `3CB03A78D8B0668961351FA78DD928F382A24E10154235E01291A4673673E4FB`.
   - Windows installer: 59,397,497 bytes; SHA256 `900B18CD5A8B358B5E052BC299D713A40544E6D64CFE5CC81586CB1299E58094`.
