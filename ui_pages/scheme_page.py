@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections import OrderedDict
 from datetime import datetime
@@ -41,7 +42,7 @@ from qfluentwidgets import (
     ToolButton,
 )
 
-from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, unassign_role
+from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, same_resource, unassign_role
 from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS, replacement_resource_content_reason
 from cursor_core.preview import fit_alpha_to_canvas
 
@@ -101,6 +102,8 @@ class SchemePage(QWidget):
         self.selected: dict[str, Path] = {}
         self.hotspots: dict[str, tuple[float, float]] = {}
         self.extraFiles: list[Path] = []
+        self.resourceSources: dict[str, Path] = {}
+        self.schemeRevision = 0
         self.current_preview = "Arrow"
         self.sizeLevel = 3
         self._schemeNamesCache: list[str] | None = None
@@ -675,7 +678,8 @@ class SchemePage(QWidget):
         return self.backend.SCHEME_LIBRARY / self.backend.sanitize_name(name)
 
     def readManifest(self, name: str) -> tuple[Path, dict]:
-        return self.backend.scheme_manifest_data(self.backend.sanitize_name(name))
+        snapshot = self.backend.load_scheme_snapshot(self.backend.sanitize_name(name))
+        return snapshot.scheme_dir, snapshot.manifest
 
     def refreshSchemes(self):
         self.invalidateSchemeCache()
@@ -704,6 +708,8 @@ class SchemePage(QWidget):
         self.selected.clear()
         self.hotspots.clear()
         self.extraFiles = []
+        self.resourceSources = {}
+        self.schemeRevision = 0
         for row in self.rows.values():
             row.setPath(None)
         self.updateLargePreview("Arrow")
@@ -717,8 +723,11 @@ class SchemePage(QWidget):
         self.syncSchemePicker(name)
         self.loadingScheme = True
         try:
-            scheme_dir, files = self.backend.scheme_manifest(name)
-            _manifest_dir, manifest = self.readManifest(name)
+            snapshot = self.backend.load_scheme_snapshot(self.backend.sanitize_name(name))
+            scheme_dir = snapshot.scheme_dir
+            files = snapshot.files
+            manifest = snapshot.manifest
+            self.schemeRevision = snapshot.revision
             self.selected = {reg: scheme_dir / file_name for reg, file_name in files.items() if (scheme_dir / file_name).exists()}
             self.hotspots = {}
             for reg, value in manifest.get("hotspots", {}).items():
@@ -729,6 +738,10 @@ class SchemePage(QWidget):
                 path = scheme_dir / file_name
                 if path.exists() and path.suffix.lower() in EXTRA_RESOURCE_EXTS:
                     self.extraFiles.append(path)
+            self.resourceSources = {
+                self.resourceKey(scheme_dir / generated): scheme_dir / source
+                for generated, source in snapshot.source_files.items()
+            }
             for reg, row in self.rows.items():
                 row.setPath(self.selected.get(reg))
             self.updateLargePreview(self.current_preview)
@@ -841,6 +854,54 @@ class SchemePage(QWidget):
             return
         self.extraFiles = list(append_unique_resource(self.extraFiles, path))
 
+    def resourceKey(self, path: Path) -> str:
+        try:
+            return os.path.normcase(str(path.resolve(strict=False)))
+        except OSError:
+            return os.path.normcase(str(path.absolute()))
+
+    def sourceForResource(self, path: Path) -> Path:
+        return self.resourceSources.get(self.resourceKey(path), path)
+
+    def stageSourceAssociations(
+        self,
+        staged_scheme: Path,
+        files: dict[str, str],
+        extra_names: list[str],
+    ) -> dict[str, str]:
+        sources_dir = staged_scheme / "sources"
+        links: dict[str, str] = {}
+
+        def add_link(generated: str, resource: Path, prefix: str) -> None:
+            source = self.sourceForResource(resource)
+            has_explicit_source = self.resourceKey(resource) in self.resourceSources
+            if not has_explicit_source and resource.suffix.lower() in {".cur", ".ani"}:
+                return
+            if not source.is_file():
+                raise RuntimeError(f"原始素材不存在：{source}")
+            sources_dir.mkdir(parents=True, exist_ok=True)
+            output_name = self.uniqueFileName(sources_dir, f"{prefix}{source.suffix.lower()}")
+            target = sources_dir / output_name
+            if not same_resource(source, target):
+                shutil.copy2(source, target)
+            links[generated] = f"sources/{output_name}"
+
+        for reg_name, generated in files.items():
+            resource = self.selected.get(reg_name)
+            if resource is not None:
+                add_link(generated, resource, reg_name.lower())
+
+        valid_extras = [path for path in self.extraFiles if not self.resource_filter_reason(path)]
+        for index, (generated, resource) in enumerate(zip(extra_names, valid_extras), start=1):
+            add_link(generated, resource, f"extra_{index}")
+        return links
+
+    def applyCommittedSources(self, snapshot) -> None:
+        self.resourceSources = {
+            self.resourceKey(snapshot.scheme_dir / generated): snapshot.scheme_dir / source
+            for generated, source in snapshot.source_files.items()
+        }
+
     def removeExtraResource(self, path: Path) -> None:
         try:
             target = path.resolve()
@@ -933,22 +994,37 @@ class SchemePage(QWidget):
         if self.loadingScheme:
             return
         theme = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
+        temporary_root: Path | None = None
         try:
-            package_dir = self.backend.WORK_ROOT / "fluent_autosave"
-            extra_stage = self.backend.WORK_ROOT / "fluent_autosave_extra_stage"
+            self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
+            temporary_root = Path(tempfile.mkdtemp(prefix="scheme_autosave_", dir=self.backend.WORK_ROOT))
+            package_dir = temporary_root / "package"
+            extra_stage = temporary_root / "extra_stage"
             files = self.prepareAssets(package_dir)
             staged_extras = self.stageExtraFiles(extra_stage)
             scheme_dir = self.backend.SCHEME_LIBRARY / theme
-            staged_scheme = self.backend.WORK_ROOT / f"scheme_stage_{theme}"
-            if staged_scheme.exists():
-                shutil.rmtree(staged_scheme)
+            staged_scheme = temporary_root / "scheme"
             shutil.copytree(package_dir / "assets", staged_scheme)
             extra_names = self.copyExtraFilesToScheme(staged_scheme, staged_extras)
-            self.writeManifest(theme, files, staged_scheme, extra_names)
-            self.backend.replace_directory(staged_scheme, scheme_dir)
+            source_files = self.stageSourceAssociations(staged_scheme, files, extra_names)
+            manifest = {
+                "name": theme,
+                "files": files,
+                "extras": extra_names,
+                "hotspots": {reg: [ratio[0], ratio[1]] for reg, ratio in self.hotspots.items()},
+                "source_files": source_files,
+            }
+            snapshot = self.backend.commit_prepared_scheme(
+                theme,
+                staged_scheme,
+                manifest,
+                self.schemeRevision,
+            )
+            self.schemeRevision = snapshot.revision
             self.invalidateSchemeCache()
-            self.selected = {reg_name: scheme_dir / file_name for reg_name, file_name in files.items() if (scheme_dir / file_name).exists()}
-            self.extraFiles = [scheme_dir / name for name in extra_names if (scheme_dir / name).exists()]
+            self.selected = {reg_name: scheme_dir / file_name for reg_name, file_name in snapshot.files.items()}
+            self.extraFiles = [scheme_dir / name for name in snapshot.extras]
+            self.applyCommittedSources(snapshot)
             for reg_name, row in self.rows.items():
                 row.setPath(self.selected.get(reg_name))
             self.ensureSchemeInBox(theme)
@@ -959,6 +1035,9 @@ class SchemePage(QWidget):
         except Exception as exc:
             self.backend.log_error("Fluent 自动保存失败", exc)
             self.status.setText(f"自动保存失败：{exc}")
+        finally:
+            if temporary_root is not None:
+                shutil.rmtree(temporary_root, ignore_errors=True)
 
     def importExtraResources(self):
         files = self.open_file_names(
@@ -974,30 +1053,35 @@ class SchemePage(QWidget):
         self.autoSaveCurrentScheme()
         self.updateExtraBox()
 
-    def applyFileToRole(self, reg_name: str, path: Path) -> None:
+    def applyFileToRole(self, reg_name: str, path: Path, *, auto_save: bool = True) -> bool:
         path = Path(path)
         role = self.backend.ROLE_BY_REG.get(reg_name)
         if role is None or reg_name not in self.rows:
             self.status.setText(f"无法替换：未知鼠标角色 {reg_name}")
-            return
+            return False
         reason = self.resource_filter_reason(path)
         if not reason:
             reason = replacement_resource_content_reason(path)
         if reason:
             self.status.setText(f"无法替换 {role.label}：{reason}")
-            return
+            return False
         mutation = replace_role(self.selected, self.extraFiles, self.hotspots, reg_name, path)
         if not mutation.changed:
             self.status.setText(f"未更改：{role.label} 已使用此鼠标指针")
-            return
+            return False
         self.selected = mutation.selected
         self.extraFiles = list(mutation.extras)
         self.hotspots = mutation.hotspots
+        incoming_key = self.resourceKey(path)
+        if incoming_key not in self.resourceSources and path.suffix.lower() not in {".cur", ".ani"}:
+            self.resourceSources[incoming_key] = path
         self.rows[reg_name].setPath(path)
         self.updateExtraBox()
         self.updateLargePreview(reg_name)
         self.status.setText(f"已替换：{role.label}")
-        self.autoSaveCurrentScheme()
+        if auto_save:
+            self.autoSaveCurrentScheme()
+        return True
 
     def unassignRoleToPool(self, reg_name: str) -> None:
         role = self.backend.ROLE_BY_REG.get(reg_name)
@@ -1202,11 +1286,10 @@ class SchemePage(QWidget):
             self.importPackagesAsync(packages)
             return
         files = [p for p in paths if p.suffix.lower() in {".cur", ".ani", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".ico"}]
+        changed = False
         for path in files:
-            self.selected[self.current_preview] = path
-            self.rows[self.current_preview].setPath(path)
-        self.updateLargePreview(self.current_preview)
-        if files:
+            changed = self.applyFileToRole(self.current_preview, path, auto_save=False) or changed
+        if changed:
             self.autoSaveCurrentScheme()
         self.updateFirstRunState()
 
@@ -1221,10 +1304,7 @@ class SchemePage(QWidget):
         for file_name in files:
             path = Path(file_name)
             if path.suffix.lower() in EXTRA_RESOURCE_EXTS:
-                self.selected[self.current_preview] = path
-                self.rows[self.current_preview].setPath(path)
-                self.updateLargePreview(self.current_preview)
-                self.autoSaveCurrentScheme()
+                self.applyFileToRole(self.current_preview, path)
             else:
                 import_paths.append(path)
         if import_paths:
@@ -1329,12 +1409,22 @@ class SchemePage(QWidget):
         return name, self.backend.SCHEME_LIBRARY / name
 
     def importRootAsResourceOnly(self, root: Path, raw_name: str, search_root: Path | None = None, reason: str = "未找到 INF 映射") -> str:
-        name, scheme_dir = self.uniqueImportSchemeName(raw_name)
-        scheme_dir.mkdir(parents=True, exist_ok=True)
-        extra_names = self.copyExtraFilesToScheme(scheme_dir, self.extraResourcesFromRoot(root, {}, search_root))
-        self.writeManifest(name, {}, scheme_dir, extra_names, {}, resource_only=True, import_note=reason)
-        self.importResourceOnly.append(name)
-        return name
+        name, _scheme_dir = self.uniqueImportSchemeName(raw_name)
+        self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
+        staged_scheme = Path(tempfile.mkdtemp(prefix="resource_import_", dir=self.backend.WORK_ROOT))
+        try:
+            extra_names = self.copyExtraFilesToScheme(staged_scheme, self.extraResourcesFromRoot(root, {}, search_root))
+            self.backend.commit_prepared_scheme(name, staged_scheme, {
+                "name": name,
+                "files": {},
+                "extras": extra_names,
+                "resource_only": True,
+                "import_note": reason,
+            }, 0)
+            self.importResourceOnly.append(name)
+            return name
+        finally:
+            shutil.rmtree(staged_scheme, ignore_errors=True)
 
     def importRootAsScheme(self, root: Path, raw_name: str, search_root: Path | None = None, *, duplicate_policy: str = "ask") -> str:
         try:
@@ -1365,19 +1455,28 @@ class SchemePage(QWidget):
             if not mapping:
                 reason = "INF 和文件名均未识别到鼠标角色映射，已作为资源包导入。" if has_inf else "文件名未识别到鼠标角色映射，已作为资源包导入。"
                 return self.importRootAsResourceOnly(root, name, root, reason)
-            scheme_dir.mkdir(parents=True, exist_ok=True)
+            self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
+            staged_scheme = Path(tempfile.mkdtemp(prefix="scheme_import_", dir=self.backend.WORK_ROOT))
             files = {}
-            for reg_name, source in mapping.items():
-                role = self.backend.ROLE_BY_REG.get(reg_name)
-                if not role:
-                    continue
-                output_name = f"{role.file_stem}{source.suffix.lower()}"
-                shutil.copy2(source, scheme_dir / output_name)
-                files[reg_name] = output_name
-            extra_names = self.copyExtraFilesToScheme(scheme_dir, self.extraResourcesFromRoot(root, mapping, search_root))
-            import_note = "INF 映射已识别。" if has_inf else "未包含 INF，已根据文件名或编号识别鼠标角色。"
-            self.writeManifest(name, files, scheme_dir, extra_names, {}, import_note=import_note)
-            return name
+            try:
+                for reg_name, source in mapping.items():
+                    role = self.backend.ROLE_BY_REG.get(reg_name)
+                    if not role:
+                        continue
+                    output_name = f"{role.file_stem}{source.suffix.lower()}"
+                    shutil.copy2(source, staged_scheme / output_name)
+                    files[reg_name] = output_name
+                extra_names = self.copyExtraFilesToScheme(staged_scheme, self.extraResourcesFromRoot(root, mapping, search_root))
+                import_note = "INF 映射已识别。" if has_inf else "未包含 INF，已根据文件名或编号识别鼠标角色。"
+                self.backend.commit_prepared_scheme(name, staged_scheme, {
+                    "name": name,
+                    "files": files,
+                    "extras": extra_names,
+                    "import_note": import_note,
+                }, 0)
+                return name
+            finally:
+                shutil.rmtree(staged_scheme, ignore_errors=True)
         except Exception as exc:
             self.importFailed.append(f"{raw_name}: {exc}")
             return ""
@@ -1399,10 +1498,16 @@ class SchemePage(QWidget):
         cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
         for reg_name, source in self.selected.items():
             role = self.backend.ROLE_BY_REG[reg_name]
+            source = self.sourceForResource(source)
+            before = source.stat()
+            source_signature = (before.st_size, before.st_mtime_ns)
             suffix = source.suffix.lower()
             output_name = f"{role.file_stem}{suffix if suffix in {'.cur', '.ani'} else '.cur'}"
             output = assets_dir / output_name
             self.backend.convert_to_cursor(source, output.with_suffix(".cur") if suffix not in {".cur", ".ani"} else output, role, cursor_size, self.hotspots.get(reg_name))
+            after = source.stat()
+            if source_signature != (after.st_size, after.st_mtime_ns):
+                raise RuntimeError(f"源文件在保存期间发生变化，请重试：{source}")
             files[reg_name] = output_name
         return files
 
@@ -1445,24 +1550,40 @@ class SchemePage(QWidget):
             self.showWarn("还不能保存", error)
             return
         theme = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
+        temporary_root: Path | None = None
         try:
-            package_dir = self.backend.WORK_ROOT / "fluent_library_save"
+            self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
+            temporary_root = Path(tempfile.mkdtemp(prefix="scheme_save_", dir=self.backend.WORK_ROOT))
+            package_dir = temporary_root / "package"
             files = self.prepareAssets(package_dir)
-            scheme_dir = self.backend.SCHEME_LIBRARY / theme
-            staged_extras = self.stageExtraFiles(self.backend.WORK_ROOT / "fluent_library_extra_stage")
-            staged_scheme = self.backend.WORK_ROOT / f"scheme_stage_{theme}"
-            if staged_scheme.exists():
-                shutil.rmtree(staged_scheme)
+            staged_extras = self.stageExtraFiles(temporary_root / "extra_stage")
+            staged_scheme = temporary_root / "scheme"
             shutil.copytree(package_dir / "assets", staged_scheme)
             extra_names = self.copyExtraFilesToScheme(staged_scheme, staged_extras)
-            self.writeManifest(theme, files, staged_scheme, extra_names)
-            self.backend.replace_directory(staged_scheme, scheme_dir)
+            source_files = self.stageSourceAssociations(staged_scheme, files, extra_names)
+            manifest = {
+                "name": theme,
+                "files": files,
+                "extras": extra_names,
+                "hotspots": {reg: [ratio[0], ratio[1]] for reg, ratio in self.hotspots.items()},
+                "source_files": source_files,
+            }
+            snapshot = self.backend.commit_prepared_scheme(
+                theme,
+                staged_scheme,
+                manifest,
+                self.schemeRevision,
+            )
+            self.schemeRevision = snapshot.revision
             self.refreshSchemes()
             self.schemeBox.setCurrentText(theme)
             self.loadScheme(theme)
             self.showInfo("保存完成", f"已保存：{theme}")
         except Exception as exc:
             self.showError("保存失败", exc)
+        finally:
+            if temporary_root is not None:
+                shutil.rmtree(temporary_root, ignore_errors=True)
 
     def applyScheme(self):
         error = self.validate()
@@ -1766,12 +1887,15 @@ class SchemePage(QWidget):
         while f"{base}{index}" in names:
             index += 1
         name = f"{base}{index}"
-        blocked = self.schemeBox.blockSignals(True)
-        self.schemeBox.addItem(name)
-        self.schemeBox.setCurrentText(name)
-        self.schemeBox.blockSignals(blocked)
-        self.syncSchemePicker(name)
-        self.clearSelection()
+        try:
+            self.backend.create_scheme(name)
+            self.invalidateSchemeCache()
+            self.refreshSchemes()
+            self.schemeBox.setCurrentText(name)
+            self.loadScheme(name)
+            self.status.setText(f"已新建：{name}")
+        except Exception as exc:
+            self.showError("新建失败", exc)
 
     def renameScheme(self):
         old = self.schemeBox.currentText()

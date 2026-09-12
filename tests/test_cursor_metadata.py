@@ -759,10 +759,13 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             try:
                 page.beginImportBatch()
                 name = page.importRootAsScheme(package, "Loose Assets", package, duplicate_policy="copy")
-                _scheme_dir, data = backend.scheme_manifest_data(name)
+                scheme_dir, data = backend.scheme_manifest_data(name)
                 self.assertFalse(data.get("resource_only", False))
-                self.assertEqual(data.get("files", {}).get("Arrow"), "arrow.cur")
-                self.assertIn("extras/preview.png", data.get("extras", []))
+                self.assertTrue(data.get("files", {}).get("Arrow", "").startswith("assets/"))
+                self.assertEqual((scheme_dir / data["files"]["Arrow"]).read_bytes(), b"cur")
+                self.assertEqual(len(data.get("extras", [])), 1)
+                self.assertTrue(data["extras"][0].startswith("extras/"))
+                self.assertEqual((scheme_dir / data["extras"][0]).read_bytes(), b"png")
                 self.assertNotIn("extras/arrow.cur", data.get("extras", []))
                 self.assertTrue(any("manual.pdf" in item for item in page.importFiltered))
             finally:
@@ -788,10 +791,12 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             try:
                 page.beginImportBatch()
                 self.assertEqual(set(page.importPackagePath(package, notify=False)), {"First", "Second"})
-                _first_dir, first_data = backend.scheme_manifest_data("First")
-                _second_dir, second_data = backend.scheme_manifest_data("Second")
-                self.assertEqual(first_data.get("extras"), ["extras/preview-first.png"])
-                self.assertEqual(second_data.get("extras"), ["extras/preview-second.png"])
+                first_dir, first_data = backend.scheme_manifest_data("First")
+                second_dir, second_data = backend.scheme_manifest_data("Second")
+                self.assertEqual(len(first_data.get("extras", [])), 1)
+                self.assertEqual(len(second_data.get("extras", [])), 1)
+                self.assertEqual((first_dir / first_data["extras"][0]).read_bytes(), b"png")
+                self.assertEqual((second_dir / second_data["extras"][0]).read_bytes(), b"png")
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
@@ -850,7 +855,8 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 self.assertEqual([path.name for path in page.extraFiles], ["arrow.cur"])
                 page.applyFileToRole("Arrow", page.extraFiles[0])
                 _scheme_dir, manifest = backend.scheme_manifest_data("Resource Only")
-                self.assertEqual(manifest["files"], {"Arrow": "arrow.cur"})
+                self.assertTrue(manifest["files"]["Arrow"].startswith("assets/"))
+                self.assertTrue(manifest["files"]["Arrow"].endswith(".cur"))
                 self.assertFalse(manifest.get("resource_only", False))
                 self.assertIn("Resource Only", page.schemeNames())
             finally:
@@ -953,13 +959,60 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
 
                 self.assertEqual(page.selected["Arrow"].read_bytes(), incoming_bytes, page.status.text())
                 self.assertNotIn("失败", page.status.text(), page.status.text())
-                self.assertEqual(page.selected["Arrow"].parent, scheme_dir)
+                self.assertEqual(page.selected["Arrow"].parent, scheme_dir / "assets")
                 saved_dir, manifest = backend.scheme_manifest_data("Replacement Test")
                 self.assertEqual((saved_dir / manifest["files"]["Arrow"]).read_bytes(), incoming_bytes)
                 self.assertEqual(len(manifest.get("extras", [])), 1)
                 self.assertEqual((saved_dir / manifest["extras"][0]).read_bytes(), old_bytes)
                 self.assertNotIn("Arrow", manifest.get("hotspots", {}))
                 self.assertEqual(incoming.read_bytes(), incoming_bytes)
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_image_source_is_preserved_and_reused_for_later_size_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source = Path(tmp) / "arrow.png"
+            Image.new("RGBA", (23, 31), (10, 120, 230, 255)).save(source)
+            source_bytes = source.read_bytes()
+            backend.apply_storage_root(storage)
+            scheme_dir = backend.SCHEME_LIBRARY / "Image Source"
+            scheme_dir.mkdir(parents=True)
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "Image Source",
+                "files": {},
+                "extras": [],
+                "resource_only": True,
+            })
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                with (
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "updateFirstRunState"),
+                    mock.patch.object(page, "syncSchemePicker"),
+                ):
+                    page.applyFileToRole("Arrow", source)
+                    first_snapshot = backend.load_scheme_snapshot("Image Source")
+                    first_generated = first_snapshot.files["Arrow"]
+                    first_source = first_snapshot.source_files[first_generated]
+                    page.sizeLevel = 7
+                    page.autoSaveCurrentScheme()
+
+                second_snapshot = backend.load_scheme_snapshot("Image Source")
+                second_generated = second_snapshot.files["Arrow"]
+                self.assertNotEqual(first_generated, second_generated)
+                self.assertEqual(
+                    (second_snapshot.scheme_dir / second_snapshot.source_files[second_generated]).read_bytes(),
+                    source_bytes,
+                )
+                self.assertEqual((first_snapshot.scheme_dir / first_source).read_bytes(), source_bytes)
+                self.assertEqual(source.read_bytes(), source_bytes)
+                self.assertEqual(second_snapshot.revision, 2)
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)

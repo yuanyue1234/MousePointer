@@ -31,6 +31,7 @@ from cursor_core import importer as core_importer
 from cursor_core import exporter as core_exporter
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
+from cursor_core import schemes as core_schemes
 from cursor_core import storage as core_storage
 from cursor_core import switching as core_switching
 from cursor_core import windows as core_windows
@@ -2102,6 +2103,30 @@ def replace_directory(staging: Path, target: Path) -> None:
 
 def read_json_dict(path: Path) -> dict:
     return core_storage.read_json_dict(path)
+
+
+def load_scheme_snapshot(theme: str) -> core_schemes.SchemeSnapshot:
+    return core_schemes.load_scheme(SCHEME_LIBRARY, theme, ROLE_BY_REG)
+
+
+def commit_prepared_scheme(
+    theme: str,
+    prepared_dir: Path,
+    manifest: dict,
+    expected_revision: int | None = None,
+) -> core_schemes.SchemeSnapshot:
+    return core_schemes.commit_prepared_scheme(
+        SCHEME_LIBRARY,
+        theme,
+        prepared_dir,
+        manifest,
+        ROLE_BY_REG,
+        expected_revision=expected_revision,
+    )
+
+
+def create_scheme(theme: str) -> core_schemes.SchemeSnapshot:
+    return core_schemes.create_scheme(SCHEME_LIBRARY, theme, theme, ROLE_BY_REG)
 
 
 def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
