@@ -846,3 +846,32 @@
 ### Git
 
 - T5 foundation commit: `f95ca31` (`perf: bound and cache cursor preview work`).
+
+## 2026-09-13 - v2.7 T6 Stable Selection And Expandable Layout
+
+### Completed
+
+- Removed the hover-to-preview connection and hover wobble. A role is now pinned only by an explicit click or keyboard activation, so crossing the second role column cannot steal the live preview.
+- Reworked each role row around a persistent selected state plus separate 32px file, hotspot and move-to-pool tools. Hotspot/remove tools are disabled when the role has no assigned resource and all tools expose accessible names.
+- Added arrow-key role navigation with focus and scroll tracking. Replacing or unassigning a non-selected role no longer changes the pinned preview.
+- Added a vertical splitter between role rows and the replacement pool, an expand/restore tool, compact-height limits, and persisted normal/expanded state. The pool title now contains only its label and resource count, not the scheme name.
+- Added an editor/preview segmented view below 820 DIP without reparenting or rebuilding either page. Returning to wide mode restores two visible panes and retains the selected role.
+- Moved apply/restore, save status, progress and cancellation into a fixed page footer. The import drop prompt hides once a scheme has assigned roles, leaving more vertical room for editing.
+
+### Validation
+
+- Full compileall passed for application, core, UI pages and tests.
+- Full unittest discovery passed: 83 tests in about 15.0 seconds.
+- Added regression coverage for hover isolation, explicit selection, compact editor/preview transitions, wide-layout restoration, selected-role retention, replacement expansion and count-only titles.
+- Offscreen screenshots checked 1280x800 wide, 800x600 compact preview and 800x600 compact editor states. Wide view shows two role columns and two replacement rows; compact views keep the footer reachable and use independent scrolling.
+- Qt stress smoke repeatedly switched 1200x800 -> 800x600 -> 1200x800. Both wide splitter panes remained nonzero and the selected `Help` role survived.
+
+### Pending
+
+- Packaged Windows checks for Chinese typography, 125/150/200% DPI, keyboard focus visibility and a 20-pass physical pointer traversal.
+- T7 independent applied snapshots, trash restore and rename consistency; T8 scheme-installer registration; T9 packaged release acceptance.
+- T3 undo/redo and external watcher work, plus remaining T5 resource-card model construction and long-run memory checks.
+
+### Git
+
+- T6 code commit: `f6766e2` (`feat: pin selected cursor preview and expand replacement pool`).
