@@ -12,7 +12,10 @@ from cursor_core.schemes import (
     SchemeManifestError,
     commit_prepared_scheme,
     create_scheme,
+    delete_scheme_to_trash,
     load_scheme,
+    rename_scheme_display,
+    restore_deleted_scheme,
 )
 
 
@@ -54,6 +57,41 @@ class SchemeStoreTests(unittest.TestCase):
             self.assertEqual(snapshot.revision, 1)
             with self.assertRaises(SchemeConflictError):
                 create_scheme(library, "empty", "重复", ROLE_BY_REG)
+
+    def test_rename_changes_display_name_without_moving_scheme_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / "schemes"
+            original = create_scheme(library, "stable-key", "旧名称", ROLE_BY_REG)
+
+            renamed = rename_scheme_display(
+                library,
+                "stable-key",
+                "新的显示名称",
+                ROLE_BY_REG,
+                expected_revision=original.revision,
+            )
+
+            self.assertEqual(renamed.key, "stable-key")
+            self.assertEqual(renamed.scheme_dir, library / "stable-key")
+            self.assertEqual(renamed.name, "新的显示名称")
+            self.assertEqual(renamed.revision, original.revision + 1)
+            self.assertFalse((library / "新的显示名称").exists())
+
+    def test_delete_moves_to_same_volume_trash_and_can_be_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / "store" / "schemes"
+            created = create_scheme(library, "recoverable", "可恢复方案", ROLE_BY_REG)
+
+            deleted = delete_scheme_to_trash(library, created.key, ROLE_BY_REG)
+
+            self.assertFalse(created.scheme_dir.exists())
+            self.assertTrue(deleted.trash_path.is_dir())
+            self.assertEqual(deleted.trash_path.parent, library.parent / "scheme_trash")
+            restored = restore_deleted_scheme(library, deleted, ROLE_BY_REG)
+            self.assertEqual(restored.key, created.key)
+            self.assertEqual(restored.name, created.name)
+            self.assertTrue(restored.scheme_dir.is_dir())
+            self.assertFalse(deleted.trash_path.exists())
 
     def test_commit_preserves_unknown_fields_and_original_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -60,8 +60,16 @@ def available_scheme_names(scheme_library: Path, scheme_order_value: Callable[[P
         return []
     names = []
     for path in scheme_library.iterdir():
-        if path.is_dir() and (path / "scheme.json").exists():
-            names.append(path.name)
+        manifest_path = path / "scheme.json"
+        if not path.is_dir() or not manifest_path.exists():
+            continue
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+            if isinstance(files, dict) and any((path / str(value)).is_file() for value in files.values()):
+                names.append(path.name)
+        except (OSError, ValueError, TypeError):
+            continue
     return sorted(names, key=lambda name: scheme_order_value(scheme_library / name))
 
 
@@ -105,7 +113,7 @@ def pick_scheduled_scheme(
             except Exception:
                 pass
         return names[seq_index]
-    return value
+    return value if value in all_names else ""
 
 
 def resolve_input_switch_scheme(

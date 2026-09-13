@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 from PIL import Image
@@ -12,8 +11,6 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     FluentIcon as FIF,
-    InfoBar,
-    InfoBarPosition,
     PrimaryPushButton,
     PushButton,
     ScrollArea,
@@ -55,7 +52,6 @@ class ResourcePage(QWidget):
         self.open_url = open_url
         self.cursor_summary_text = cursor_summary_text
         self.style_summary_chip = style_summary_chip
-        self.deleted: dict[str, Path] = {}
         self.selectedName: str | None = None
         self.cardWidgets: dict[str, QWidget] = {}
         self.previewQueue: list[tuple[int, object, tuple[Path, ...], int, int, tuple]] = []
@@ -272,12 +268,13 @@ class ResourcePage(QWidget):
             title_row = QHBoxLayout()
             title_row.setContentsMargins(0, 0, 0, 0)
             title_row.setSpacing(8)
-            title_label = StrongBodyLabel(name)
-            title_label.setToolTip(name)
+            scheme_dir, manifest = self.backend.scheme_manifest_data(name)
+            display_name = str(manifest.get("name", name) or name) if isinstance(manifest, dict) else name
+            title_label = StrongBodyLabel(display_name)
+            title_label.setToolTip(display_name)
             title_label.setMinimumWidth(0)
             title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             title_row.addWidget(title_label, 1)
-            scheme_dir, manifest = self.backend.scheme_manifest_data(name)
             files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
             summary = self.cursor_summary_text(scheme_dir, files)
             summary_label = QLabel()
@@ -286,7 +283,7 @@ class ResourcePage(QWidget):
             text.addLayout(title_row)
             extras = manifest.get("extras", []) if isinstance(manifest, dict) else []
             count_text = f"{len(extras)} 个资源，无映射" if self.backend.scheme_is_resource_only(name) else f"{len(files)} 个鼠标状态"
-            card.setToolTip(f"{name}\n{count_text}")
+            card.setToolTip(f"{display_name}\n{count_text}")
             layout.addLayout(text)
             columns = 5
             preview_items: list[tuple[Path, object | None]] = []
@@ -449,47 +446,10 @@ class ResourcePage(QWidget):
         selected = self.selectedResourceName()
         if not selected:
             return
-        key = self.backend.sanitize_name(selected)
-        if self.scheme_page.editorSaveController.hasWorkFor(key):
-            self.scheme_page.showWarn("正在保存", "请等待该方案保存完成后再从资源库删除。")
-            return
-        if self.scheme_page.editorSaveController.failedDraft(key) is not None:
-            self.scheme_page.showWarn("存在未保存修改", "请先处理编辑页的保存失败，再删除该方案。")
-            return
-        trash_root = self.backend.WORK_ROOT / "resource_trash"
-        trash_root.mkdir(parents=True, exist_ok=True)
-        stamp = int(time.time())
-        source = self.backend.SCHEME_LIBRARY / selected
-        if not source.exists():
+        if self.scheme_page.deleteSchemeKey(selected):
             self.selectedName = None
-            self.render()
-            return
-        target = trash_root / f"{selected}_{stamp}"
-        suffix = 1
-        while target.exists():
-            target = trash_root / f"{selected}_{stamp}_{suffix}"
-            suffix += 1
-        try:
-            source.rename(target)
-            self.deleted[selected] = target
-            self.selectedName = None
-            self.scheme_page.refreshSchemes()
-            if self.library_events is not None:
-                self.library_events.publish("deleted", selected)
-            else:
+            if self.library_events is None:
                 self.render()
-            InfoBar.success(
-                title="删除完成",
-                content=f"已移动到回收区：{selected}。误删可从 build/resource_trash 恢复。",
-                orient=Qt.Horizontal,
-                isClosable=True,
-                position=InfoBarPosition.TOP_RIGHT,
-                duration=5000,
-                parent=self.window(),
-            )
-        except Exception as exc:
-            self.backend.log_error("删除资源库方案失败", exc)
-            self.scheme_page.showWarn("删除失败", str(exc))
 
     def applyResource(self, name: str):
         self.scheme_page.schemeBox.setCurrentText(name)

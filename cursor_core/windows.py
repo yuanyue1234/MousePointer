@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import winreg
 
@@ -17,6 +22,8 @@ from .cursors import CURSOR_ROLES, DEFAULT_CURSOR_FILES, ROLE_BY_REG, CursorRole
 
 APP_DATA = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemeBuilder"
 CURSOR_BACKUP_FILE = APP_DATA / "cursor_backup.json"
+APPLIED_CURSOR_ROOT = APP_DATA / "applied_cursors"
+APPLIED_STATE_FILE = APP_DATA / "current_applied.json"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
 INF_FILE_PROG_ID = "MousePointer.CursorSchemeInf"
@@ -41,7 +48,7 @@ def configure(
     preview_cursor_command_func: Callable[[Path | None], str] | None = None,
     import_inf_command_func: Callable[[Path | None], str] | None = None,
 ) -> None:
-    global APP_DATA, CURSOR_BACKUP_FILE
+    global APP_DATA, CURSOR_BACKUP_FILE, APPLIED_CURSOR_ROOT, APPLIED_STATE_FILE
     global _update_setting, _log_error, _load_settings, _save_settings, _preview_cursor_command, _import_inf_command
 
     if app_data is not None:
@@ -50,6 +57,9 @@ def configure(
         CURSOR_BACKUP_FILE = Path(cursor_backup_file)
     elif app_data is not None:
         CURSOR_BACKUP_FILE = APP_DATA / "cursor_backup.json"
+    if app_data is not None:
+        APPLIED_CURSOR_ROOT = APP_DATA / "applied_cursors"
+        APPLIED_STATE_FILE = APP_DATA / "current_applied.json"
     if update_setting_func is not None:
         _update_setting = update_setting_func
     if log_error_func is not None:
@@ -142,7 +152,7 @@ def default_cursor_scheme_files() -> dict[str, str]:
 def current_cursor_scheme_data() -> dict:
     data = {"saved_at": datetime.now().isoformat(), "values": {}}
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_QUERY_VALUE) as key:
-        for name in ["", "Scheme Source", *[role.reg_name for role in CURSOR_ROLES]]:
+        for name in ["", "Scheme Source", "CursorBaseSize", *[role.reg_name for role in CURSOR_ROLES]]:
             try:
                 value, value_type = winreg.QueryValueEx(key, name)
                 data["values"][name] = {"value": value, "type": value_type}
@@ -151,26 +161,183 @@ def current_cursor_scheme_data() -> dict:
     return data
 
 
-def backup_current_cursor_scheme() -> None:
+@contextmanager
+def cursor_apply_lock(timeout: float = 10.0) -> Iterator[None]:
+    APP_DATA.mkdir(parents=True, exist_ok=True)
+    lock_path = APP_DATA / "cursor-apply.lock"
+    handle = lock_path.open("a+b")
+    if lock_path.stat().st_size == 0:
+        handle.write(b"\0")
+        handle.flush()
+    deadline = time.monotonic() + max(0.0, timeout)
+    locked = False
     try:
-        CURSOR_BACKUP_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CURSOR_BACKUP_FILE.write_text(json.dumps(current_cursor_scheme_data(), ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            import msvcrt
+        except ImportError:
+            msvcrt = None
+        if msvcrt is None:
+            locked = True
+        else:
+            while not locked:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("另一个鼠标方案切换仍在进行，请稍后重试")
+                    time.sleep(0.05)
+        yield
+    finally:
+        if locked and msvcrt is not None:
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        handle.close()
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _stable_cursor_copy(source: Path) -> Path:
+    source = Path(source)
+    if not source.is_file():
+        raise FileNotFoundError(f"鼠标指针文件不存在：{source}")
+    digest = _sha256(source)
+    suffix = source.suffix.lower() if source.suffix else ".cur"
+    target = APPLIED_CURSOR_ROOT / "files" / f"{digest}{suffix}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if target.stat().st_size != source.stat().st_size or _sha256(target) != digest:
+            raise RuntimeError(f"稳定鼠标副本校验失败：{target}")
+        return target
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        shutil.copy2(source, temporary)
+        if _sha256(temporary) != digest:
+            raise RuntimeError(f"鼠标指针复制校验失败：{source}")
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def _stable_scheme_data(data: dict) -> dict:
+    stable = json.loads(json.dumps(data, ensure_ascii=False))
+    values = stable.get("values", {})
+    for role in CURSOR_ROLES:
+        item = values.get(role.reg_name)
+        if not isinstance(item, dict):
+            continue
+        value = str(item.get("value", "") or "")
+        source = Path(os.path.expandvars(value)) if value else None
+        if source and source.is_file():
+            item["original_value"] = value
+            item["value"] = str(_stable_cursor_copy(source))
+    return stable
+
+
+def _write_backup(data: dict) -> None:
+    from .storage import write_json_atomic
+
+    CURSOR_BACKUP_FILE.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(CURSOR_BACKUP_FILE, _stable_scheme_data(data))
+
+
+def _write_applied_state(theme_name: str, files: dict[str, str], cursor_size_pixels: int, *, restored: bool = False) -> None:
+    from .storage import write_json_atomic
+
+    write_json_atomic(APPLIED_STATE_FILE, {
+        "theme": str(theme_name),
+        "files": dict(files),
+        "cursor_size_pixels": int(cursor_size_pixels),
+        "applied_at": datetime.now().isoformat(),
+        "restored": bool(restored),
+    })
+
+
+def backup_current_cursor_scheme() -> None:
+    with cursor_apply_lock():
+        _write_backup(current_cursor_scheme_data())
+
+
+def _write_cursor_values(values: dict, *, clear_missing: bool = True) -> None:
+    if not isinstance(values, dict):
+        raise RuntimeError("鼠标方案备份格式无效")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
+        if clear_missing:
+            for name in ["", "Scheme Source", "CursorBaseSize", *[role.reg_name for role in CURSOR_ROLES]]:
+                if name in values:
+                    continue
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+        for name, item in values.items():
+            if not isinstance(item, dict):
+                continue
+            value = item.get("value", "")
+            value_type = int(item.get("type", winreg.REG_EXPAND_SZ))
+            winreg.SetValueEx(key, name, 0, value_type, value)
+
+
+def _mark_cursor_state_uncertain(uncertain: bool) -> None:
+    _update_cursor_state_setting("cursor_state_uncertain", "true" if uncertain else "false")
+
+
+def _update_cursor_state_setting(name: str, value: str) -> None:
+    if not _update_setting:
+        return
+    try:
+        _update_setting(name, value)
     except Exception as exc:
         if _log_error:
-            _log_error("备份当前鼠标方案失败", exc)
+            _log_error("记录鼠标应用状态失败", exc)
 
 
 def restore_cursor_backup() -> None:
     if not CURSOR_BACKUP_FILE.exists():
         raise RuntimeError("还没有可恢复的鼠标方案备份。")
-    data = json.loads(CURSOR_BACKUP_FILE.read_text(encoding="utf-8"))
-    values = data.get("values", {})
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        for name, item in values.items():
-            value = item.get("value", "")
-            value_type = int(item.get("type", winreg.REG_EXPAND_SZ))
-            winreg.SetValueEx(key, name, 0, value_type, value)
-    refresh_mouse_parameters()
+    with cursor_apply_lock():
+        data = json.loads(CURSOR_BACKUP_FILE.read_text(encoding="utf-8"))
+        before = current_cursor_scheme_data()
+        try:
+            _write_cursor_values(data.get("values", {}))
+            refresh_mouse_parameters()
+            restored_values = data.get("values", {})
+            restored_files = {
+                role.reg_name: str(restored_values.get(role.reg_name, {}).get("value", "") or "")
+                for role in CURSOR_ROLES
+                if restored_values.get(role.reg_name, {}).get("value")
+            }
+            try:
+                restored_size = int(restored_values.get("CursorBaseSize", {}).get("value", get_current_cursor_size()))
+            except (TypeError, ValueError):
+                restored_size = get_current_cursor_size()
+            restored_name = str(restored_values.get("", {}).get("value", "") or "")
+            _write_applied_state(restored_name, restored_files, restored_size, restored=True)
+        except Exception:
+            try:
+                _write_cursor_values(before.get("values", {}))
+                refresh_mouse_parameters()
+                _mark_cursor_state_uncertain(False)
+            except Exception as rollback_error:
+                _mark_cursor_state_uncertain(True)
+                if _log_error:
+                    _log_error("恢复鼠标方案失败且回滚未完成", rollback_error)
+            raise
+        _mark_cursor_state_uncertain(False)
+        _update_cursor_state_setting("current_scheme", restored_name)
 
 
 def get_current_cursor_size() -> int:
@@ -183,18 +350,47 @@ def get_current_cursor_size() -> int:
 
 
 def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: bool = True, cursor_size_pixels: int | None = None) -> None:
-    if backup:
-        backup_current_cursor_scheme()
-    size_to_apply = cursor_size_pixels if cursor_size_pixels else get_current_cursor_size()
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, theme_name)
-        winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 2)
-        winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size_to_apply)
-        for reg_name, file_path in cursor_files.items():
-            winreg.SetValueEx(key, reg_name, 0, winreg.REG_EXPAND_SZ, file_path)
-    refresh_mouse_parameters()
-    if _update_setting:
-        _update_setting("current_scheme", theme_name)
+    unknown = sorted(set(cursor_files) - set(ROLE_BY_REG))
+    if unknown:
+        raise RuntimeError(f"鼠标方案包含未知角色：{', '.join(unknown)}")
+    with cursor_apply_lock():
+        stable_files = {
+            reg_name: str(_stable_cursor_copy(Path(file_path)))
+            for reg_name, file_path in cursor_files.items()
+        }
+        before = current_cursor_scheme_data()
+        if backup or not CURSOR_BACKUP_FILE.exists():
+            _write_backup(before)
+        size_to_apply = cursor_size_pixels if cursor_size_pixels else get_current_cursor_size()
+        effective_files: dict[str, str] = {}
+        for role in CURSOR_ROLES:
+            target = stable_files.get(role.reg_name)
+            if target is None:
+                default = default_cursor_path(role)
+                target = str(default) if default else ""
+            effective_files[role.reg_name] = target
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, theme_name)
+                winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 2)
+                winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size_to_apply)
+                for role in CURSOR_ROLES:
+                    winreg.SetValueEx(key, role.reg_name, 0, winreg.REG_EXPAND_SZ, effective_files[role.reg_name])
+            refresh_mouse_parameters()
+            _write_applied_state(theme_name, effective_files, size_to_apply)
+        except Exception:
+            try:
+                _write_cursor_values(before.get("values", {}))
+                refresh_mouse_parameters()
+                _mark_cursor_state_uncertain(False)
+            except Exception as rollback_error:
+                _mark_cursor_state_uncertain(True)
+                if _log_error:
+                    _log_error("应用鼠标方案失败且回滚未完成", rollback_error)
+            raise
+        _mark_cursor_state_uncertain(False)
+        _update_cursor_state_setting("current_scheme", theme_name)
+        _update_cursor_state_setting("current_applied_root", str(APPLIED_CURSOR_ROOT / "files"))
 
 
 def refresh_mouse_parameters() -> None:
@@ -202,7 +398,8 @@ def refresh_mouse_parameters() -> None:
     SPI_SETCURSORS = 0x0057
     SPIF_UPDATEINIFILES = 0x01
     SPIF_SENDWININICHANGE = 0x02
-    user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILES | SPIF_SENDWININICHANGE)
+    if not user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILES | SPIF_SENDWININICHANGE):
+        raise ctypes.WinError(ctypes.windll.kernel32.GetLastError())
     IDC_ARROW = 32512
     IMAGE_CURSOR = 2
     LR_SHARED = 0x8000
@@ -230,13 +427,14 @@ def reset_to_default_cursor_scheme() -> None:
     apply_cursor_scheme("Windows 默认", defaults, backup=False)
 
 
-def apply_refreshed_cursor_scheme(theme_name: str, cursor_files: dict[str, str], cursor_size_pixels: int | None = None) -> None:
-    if cursor_size_pixels:
-        backup_current_cursor_scheme()
-        set_system_cursor_size(cursor_size_pixels)
-        apply_cursor_scheme(theme_name, cursor_files, backup=False, cursor_size_pixels=cursor_size_pixels)
-        return
-    apply_cursor_scheme(theme_name, cursor_files, backup=True)
+def apply_refreshed_cursor_scheme(
+    theme_name: str,
+    cursor_files: dict[str, str],
+    cursor_size_pixels: int | None = None,
+    *,
+    backup: bool = True,
+) -> None:
+    apply_cursor_scheme(theme_name, cursor_files, backup=backup, cursor_size_pixels=cursor_size_pixels)
 
 
 def preview_cursor_command(exe_path: Path | None = None) -> str:

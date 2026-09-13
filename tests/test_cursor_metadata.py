@@ -57,6 +57,35 @@ def wait_for_editor_save(page, timeout: float = 5.0) -> None:
 
 
 class CursorCorePureTests(unittest.TestCase):
+    def test_switching_excludes_resource_only_and_stale_scheme_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mapped = root / "Mapped"
+            mapped.mkdir()
+            (mapped / "arrow.cur").write_bytes(b"cursor")
+            (mapped / "scheme.json").write_text(
+                json.dumps({"name": "Mapped", "files": {"Arrow": "arrow.cur"}}),
+                encoding="utf-8",
+            )
+            resource_only = root / "Resources"
+            resource_only.mkdir()
+            (resource_only / "extra.cur").write_bytes(b"cursor")
+            (resource_only / "scheme.json").write_text(
+                json.dumps({"name": "Resources", "files": {}, "extras": ["extra.cur"], "resource_only": True}),
+                encoding="utf-8",
+            )
+
+            names = core_switching.available_scheme_names(root, lambda _path: 0)
+            self.assertEqual(names, ["Mapped"])
+            self.assertEqual(
+                core_switching.pick_scheduled_scheme(
+                    "Deleted",
+                    all_names=names,
+                    schedule_file=root / "schedule.json",
+                ),
+                "",
+            )
+
     def test_installed_application_registration_writes_windows_uninstall_and_app_paths(self) -> None:
         created: list[str] = []
 
@@ -361,6 +390,98 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_automatic_apply_does_not_replace_the_scheme_being_edited(self) -> None:
+        window = mock.Mock()
+
+        MousePointerFluentWindow.applyScheduledScheme(window, "Scheduled")
+
+        window.backend.apply_library_scheme.assert_called_once_with("Scheduled")
+        window.schemePage.schemeBox.setCurrentText.assert_not_called()
+        window.schemePage.loadScheme.assert_not_called()
+        window.refreshRuntimeStatus.assert_called_once_with()
+
+    def test_library_apply_uses_display_name_and_preserves_existing_restore_point(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            scheme_dir = backend.SCHEME_LIBRARY / "stable-key"
+            scheme_dir.mkdir(parents=True)
+            cursor = scheme_dir / "arrow.cur"
+            cursor.write_bytes(b"cursor")
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "用户可见名称",
+                "files": {"Arrow": "arrow.cur"},
+            })
+            try:
+                with mock.patch.object(backend, "apply_refreshed_cursor_scheme") as apply:
+                    backend.apply_library_scheme("stable-key")
+                apply.assert_called_once_with(
+                    "用户可见名称",
+                    {"Arrow": str(cursor)},
+                    backup=False,
+                )
+            finally:
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_rename_keeps_storage_key_and_updates_display_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            backend.create_scheme("stable-key")
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                with mock.patch("ui_pages.scheme_page.QInputDialog.getText", return_value=("新的显示名称", True)):
+                    page.renameScheme()
+
+                snapshot = backend.load_scheme_snapshot("stable-key")
+                self.assertEqual(snapshot.name, "新的显示名称")
+                self.assertEqual(snapshot.key, "stable-key")
+                self.assertTrue((backend.SCHEME_LIBRARY / "stable-key").is_dir())
+                self.assertFalse((backend.SCHEME_LIBRARY / "新的显示名称").exists())
+                self.assertEqual(page.currentSchemeName.text(), "新的显示名称")
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_delete_moves_to_trash_and_undo_restores_both_pages(self) -> None:
+        class FakeInfoBar:
+            def __init__(self):
+                self.widget = None
+                self.closed = False
+
+            def addWidget(self, widget):
+                self.widget = widget
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            backend.create_scheme("recoverable")
+            page = SchemePage(backend)
+            info = FakeInfoBar()
+            try:
+                page.refreshSchemes()
+                with mock.patch("ui_pages.scheme_page.InfoBar.success", return_value=info):
+                    self.assertTrue(page.deleteSchemeKey("recoverable"))
+                self.assertFalse((backend.SCHEME_LIBRARY / "recoverable").exists())
+                self.assertIsNotNone(info.widget)
+
+                with mock.patch.object(page, "showInfo"):
+                    page.restoreDeletedScheme("recoverable", info)
+                self.assertTrue((backend.SCHEME_LIBRARY / "recoverable").is_dir())
+                self.assertEqual(page.schemeBox.currentText(), "recoverable")
+                self.assertTrue(info.closed)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
     def test_scheme_role_preview_changes_only_after_explicit_selection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _app = QApplication.instance() or QApplication([])
@@ -965,7 +1086,11 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             for name in ["Mouse Scheme 1", "Mouse Scheme 2"]:
                 scheme_dir = backend.SCHEME_LIBRARY / name
                 scheme_dir.mkdir(parents=True)
-                (scheme_dir / "scheme.json").write_text("{}", encoding="utf-8")
+                (scheme_dir / "arrow.cur").write_bytes(b"cursor")
+                (scheme_dir / "scheme.json").write_text(
+                    json.dumps({"name": name, "files": {"Arrow": "arrow.cur"}}),
+                    encoding="utf-8",
+                )
             try:
                 item = {
                     "mode": "input",

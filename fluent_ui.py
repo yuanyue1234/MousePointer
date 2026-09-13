@@ -338,8 +338,6 @@ class MousePointerFluentWindow(FluentWindow):
         if not scheme:
             return
         self.backend.apply_library_scheme(scheme)
-        self.schemePage.schemeBox.setCurrentText(scheme)
-        self.schemePage.loadScheme(scheme)
         self.refreshRuntimeStatus()
 
     def createTrayIcon(self):
@@ -501,7 +499,7 @@ class MousePointerFluentWindow(FluentWindow):
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != self.lastScheduleKey:
-                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else scheme
+                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else self.backend.pick_scheduled_scheme(scheme)
                 if picked:
                     self.applyScheduledScheme(picked, last_key=key)
                 self.lastScheduleKey = key
@@ -708,7 +706,7 @@ class LightweightTrayApp(QObject):
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != self.lastScheduleKey:
-                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else scheme
+                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else self.backend.pick_scheduled_scheme(scheme)
                 if picked:
                     self.backend.apply_library_scheme(picked)
                     self.refreshMenu()

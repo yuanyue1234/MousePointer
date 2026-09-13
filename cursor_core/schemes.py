@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,6 +43,14 @@ class SchemeSnapshot:
     source_files: dict[str, str]
     revision: int
     manifest: dict
+
+
+@dataclass(frozen=True)
+class DeletedScheme:
+    key: str
+    display_name: str
+    trash_path: Path
+    deleted_at: str
 
 
 def _safe_key(key: str) -> str:
@@ -198,6 +207,86 @@ def create_scheme(
             except OSError:
                 pass
             raise
+        return load_scheme(library, key, role_by_reg)
+
+
+def rename_scheme_display(
+    library: Path,
+    key: str,
+    display_name: str,
+    role_by_reg: dict,
+    *,
+    expected_revision: int | None = None,
+    lock_timeout: float = 5.0,
+) -> SchemeSnapshot:
+    key = _safe_key(key)
+    display_name = str(display_name).strip()
+    if not display_name:
+        raise SchemeManifestError("方案显示名称不能为空")
+    library = Path(library)
+    with library_write_lock(library, lock_timeout):
+        snapshot = load_scheme(library, key, role_by_reg)
+        if expected_revision is not None and snapshot.revision != expected_revision:
+            raise SchemeConflictError(
+                f"方案已被其他操作更新：期望 revision {expected_revision}，当前为 {snapshot.revision}"
+            )
+        manifest = copy.deepcopy(snapshot.manifest)
+        manifest["name"] = display_name
+        manifest["revision"] = snapshot.revision + 1
+        manifest["saved_at"] = datetime.now().isoformat()
+        write_json_atomic(snapshot.scheme_dir / "scheme.json", manifest)
+        return load_scheme(library, key, role_by_reg)
+
+
+def delete_scheme_to_trash(
+    library: Path,
+    key: str,
+    role_by_reg: dict,
+    *,
+    trash_root: Path | None = None,
+    lock_timeout: float = 5.0,
+) -> DeletedScheme:
+    key = _safe_key(key)
+    library = Path(library)
+    trash_root = Path(trash_root) if trash_root is not None else library.parent / "scheme_trash"
+    with library_write_lock(library, lock_timeout):
+        snapshot = load_scheme(library, key, role_by_reg)
+        trash_root.mkdir(parents=True, exist_ok=True)
+        deleted_at = datetime.now().isoformat()
+        target = trash_root / f"{key}--{int(time.time() * 1000)}--{uuid.uuid4().hex[:8]}"
+        os.replace(snapshot.scheme_dir, target)
+        try:
+            write_json_atomic(target / ".deleted.json", {
+                "key": key,
+                "display_name": snapshot.name,
+                "deleted_at": deleted_at,
+            })
+        except Exception:
+            os.replace(target, snapshot.scheme_dir)
+            raise
+        return DeletedScheme(key, snapshot.name, target, deleted_at)
+
+
+def restore_deleted_scheme(
+    library: Path,
+    deleted: DeletedScheme | Path,
+    role_by_reg: dict,
+    *,
+    lock_timeout: float = 5.0,
+) -> SchemeSnapshot:
+    library = Path(library)
+    trash_path = deleted.trash_path if isinstance(deleted, DeletedScheme) else Path(deleted)
+    metadata = _load_manifest(trash_path / ".deleted.json")
+    key = _safe_key(metadata.get("key", ""))
+    with library_write_lock(library, lock_timeout):
+        if not trash_path.is_dir():
+            raise SchemeNotFoundError(f"回收区中没有找到方案：{key}")
+        _snapshot_from_manifest(key, trash_path, _load_manifest(trash_path / "scheme.json"), role_by_reg)
+        target = library / key
+        if target.exists():
+            raise SchemeConflictError(f"无法恢复，方案 key 已存在：{key}")
+        os.replace(trash_path, target)
+        (target / ".deleted.json").unlink(missing_ok=True)
         return load_scheme(library, key, role_by_reg)
 
 

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QMessageBox,
     QProgressBar,
     QSizePolicy,
@@ -111,12 +112,14 @@ class SchemePage(QWidget):
         self.hotspots: dict[str, tuple[float, float]] = {}
         self.extraFiles: list[Path] = []
         self.resourceSources: dict[str, Path] = {}
+        self.deletedSchemes: dict[str, object] = {}
         self.schemeRevision = 0
         self._saveGeneration = 0
         self._saveActions: dict[str, tuple[object, object | None]] = {}
         self.current_preview = "Arrow"
         self.sizeLevel = 3
         self._schemeNamesCache: list[str] | None = None
+        self._schemeDisplayNameCache: dict[str, str] = {}
         self.animationFrames: list[tuple[QPixmap, tuple[float, float], int]] = []
         self.animationIndex = 0
         self.animationPixmapCache: OrderedDict[tuple, list[tuple[QPixmap, tuple[float, float], int]]] = OrderedDict()
@@ -724,6 +727,7 @@ class SchemePage(QWidget):
 
     def invalidateSchemeCache(self) -> None:
         self._schemeNamesCache = None
+        self._schemeDisplayNameCache = {}
 
     def newestSchemeName(self, names: list[str]) -> str:
         root = self.backend.SCHEME_LIBRARY
@@ -750,7 +754,7 @@ class SchemePage(QWidget):
         total_width = 0
         for name in ordered:
             button = ToggleButton()
-            button.setToolTip(name)
+            button.setToolTip(self.schemeDisplayName(name))
             button.setIcon(FIF.BRUSH)
             button.setIconSize(QSize(48, 48))
             button.setFixedSize(66, 66)
@@ -848,8 +852,9 @@ class SchemePage(QWidget):
         self.scheduleSchemeIconBatch()
 
     def syncSchemePicker(self, name: str) -> None:
-        self.currentSchemeName.setText(name or "暂无方案")
-        self.currentSchemeName.setToolTip(name)
+        display_name = self.schemeDisplayName(name) if name else "暂无方案"
+        self.currentSchemeName.setText(display_name)
+        self.currentSchemeName.setToolTip(display_name)
         for scheme, button in self.schemeButtons.items():
             blocked = button.blockSignals(True)
             button.setChecked(scheme == name)
@@ -857,6 +862,18 @@ class SchemePage(QWidget):
         button = self.schemeButtons.get(name)
         if button:
             QTimer.singleShot(0, lambda scheme=name: self.revealSchemeButton(scheme))
+
+    def schemeDisplayName(self, key: str) -> str:
+        if not key:
+            return ""
+        if key in self._schemeDisplayNameCache:
+            return self._schemeDisplayNameCache[key]
+        try:
+            display_name = self.backend.load_scheme_snapshot(key).name
+        except Exception:
+            display_name = key
+        self._schemeDisplayNameCache[key] = display_name
+        return display_name
 
     def revealSchemeButton(self, name: str) -> None:
         button = self.schemeButtons.get(name)
@@ -2115,44 +2132,84 @@ class SchemePage(QWidget):
             self.showError("新建失败", exc)
 
     def renameScheme(self):
-        old = self.schemeBox.currentText()
-        if not old:
+        key = self.schemeBox.currentText().strip()
+        if not key:
             return
-        new = f"{old}_重命名"
-        old_dir = self.backend.SCHEME_LIBRARY / old
-        new_dir = self.backend.SCHEME_LIBRARY / new
+        if self.editorSaveController.hasWorkFor(key):
+            self.showWarn("正在保存", "请等待当前方案保存完成后再重命名。")
+            return
+        if self.editorSaveController.failedDraft(key) is not None:
+            self.showWarn("存在未保存修改", "请先处理保存失败，再重命名方案。")
+            return
+        old_display = self.schemeDisplayName(key)
+        new_display, accepted = QInputDialog.getText(self, "重命名方案", "方案名称", text=old_display)
+        new_display = new_display.strip()
+        if not accepted or not new_display or new_display == old_display:
+            return
         try:
-            if old_dir.exists() and not new_dir.exists():
-                old_dir.rename(new_dir)
-                manifest = new_dir / "scheme.json"
-                if manifest.exists():
-                    data = self.backend.read_json_dict(manifest)
-                    data["name"] = new
-                    self.backend.write_json_atomic(manifest, data)
+            snapshot = self.backend.rename_scheme_display(key, new_display, self.schemeRevision)
+            self.schemeRevision = snapshot.revision
+            self.editorSaveController.seedRevision(key, snapshot.revision)
             self.refreshSchemes()
-            self.schemeBox.setCurrentText(new)
-            self.publishLibraryChange("renamed", old, new)
+            self.schemeBox.setCurrentText(key)
+            self.syncSchemePicker(key)
+            self.publishLibraryChange("renamed", key)
+            self.status.setText(f"已重命名为：{new_display}")
         except Exception as exc:
             self.showError("重命名失败", exc)
 
     def deleteScheme(self):
-        name = self.schemeBox.currentText()
-        if not name:
-            return
+        self.deleteSchemeKey(self.schemeBox.currentText().strip())
+
+    def deleteSchemeKey(self, name: str) -> bool:
         key = self.backend.sanitize_name(name)
+        if not key:
+            return False
         if self.editorSaveController.hasWorkFor(key):
             self.showWarn("正在保存", "请等待当前方案保存完成后再删除。")
-            return
+            return False
         if self.editorSaveController.failedDraft(key) is not None:
             self.showWarn("存在未保存修改", "请先重试保存或重新载入方案，再执行删除。")
-            return
+            return False
         try:
-            shutil.rmtree(self.backend.SCHEME_LIBRARY / name, ignore_errors=True)
+            deleted = self.backend.delete_scheme_to_trash(key)
+            self.deletedSchemes[key] = deleted
             self.refreshSchemes()
-            self.publishLibraryChange("deleted", name)
-            self.showInfo("删除完成", f"已删除：{name}")
+            self.publishLibraryChange("deleted", key)
+            bar = InfoBar.success(
+                title="已移到回收区",
+                content=f"{deleted.display_name} 可立即撤销恢复。",
+                orient=Qt.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=8000,
+                parent=self.window(),
+            )
+            undo = PushButton("撤销删除")
+            undo.setIcon(FIF.RETURN)
+            undo.clicked.connect(lambda _checked=False, scheme=key, info=bar: self.restoreDeletedScheme(scheme, info))
+            bar.addWidget(undo)
+            return True
         except Exception as exc:
             self.showError("删除失败", exc)
+            return False
+
+    def restoreDeletedScheme(self, key: str, info_bar=None) -> None:
+        deleted = self.deletedSchemes.get(key)
+        if deleted is None:
+            self.showWarn("无法恢复", "本次删除记录已经失效。")
+            return
+        try:
+            snapshot = self.backend.restore_deleted_scheme(deleted)
+            self.deletedSchemes.pop(key, None)
+            self.refreshSchemes()
+            self.schemeBox.setCurrentText(snapshot.key)
+            self.publishLibraryChange("restored", snapshot.key)
+            if info_bar is not None:
+                info_bar.close()
+            self.showInfo("已恢复", snapshot.name)
+        except Exception as exc:
+            self.showError("恢复失败", exc)
 
     def runTask(self, title: str, func, on_done, *, with_progress: bool = False, cancellable: bool = False):
         self.taskRunning = True

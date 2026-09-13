@@ -1634,7 +1634,7 @@ def run_pystray_tray() -> None:
         scheme = week_items.get(str(now.weekday()))
         key = f"{now:%Y-%m-%d}|week|{scheme}"
         if scheme and key != state["last_key"]:
-            picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else scheme
+            picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else pick_scheduled_scheme(scheme)
             if picked:
                 apply_library_scheme(picked)
             state["last_key"] = key
@@ -1717,7 +1717,7 @@ def run_background() -> None:
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != last_key:
-                picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else scheme
+                picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else pick_scheduled_scheme(scheme)
                 if picked:
                     apply_library_scheme(picked)
                 last_key = key
@@ -1814,14 +1814,13 @@ def current_input_state(timeout_ms: int = 15) -> str:
     return "zh" if open_status and (conversion_mode & 1) else "en"
 
 
-def apply_library_scheme(theme: str) -> None:
-    scheme_dir = SCHEME_LIBRARY / theme
-    manifest_path = scheme_dir / "scheme.json"
-    if not manifest_path.exists():
-        raise RuntimeError(f"方案库中没有找到：{theme}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files = manifest.get("files", {})
-    apply_refreshed_cursor_scheme(theme, {reg_name: str(scheme_dir / name) for reg_name, name in files.items()})
+def apply_library_scheme(theme: str, *, backup: bool = False) -> None:
+    snapshot = load_scheme_snapshot(theme)
+    apply_refreshed_cursor_scheme(
+        snapshot.name,
+        {reg_name: str(snapshot.scheme_dir / name) for reg_name, name in snapshot.files.items()},
+        backup=backup,
+    )
 
 
 def next_switch_text(schedule_items: list[dict[str, str]], week_items: dict[str, str]) -> str:
@@ -2099,6 +2098,28 @@ def create_scheme(theme: str) -> core_schemes.SchemeSnapshot:
     return core_schemes.create_scheme(SCHEME_LIBRARY, theme, theme, ROLE_BY_REG)
 
 
+def rename_scheme_display(
+    theme: str,
+    display_name: str,
+    expected_revision: int | None = None,
+) -> core_schemes.SchemeSnapshot:
+    return core_schemes.rename_scheme_display(
+        SCHEME_LIBRARY,
+        theme,
+        display_name,
+        ROLE_BY_REG,
+        expected_revision=expected_revision,
+    )
+
+
+def delete_scheme_to_trash(theme: str) -> core_schemes.DeletedScheme:
+    return core_schemes.delete_scheme_to_trash(SCHEME_LIBRARY, theme, ROLE_BY_REG)
+
+
+def restore_deleted_scheme(deleted: core_schemes.DeletedScheme | Path) -> core_schemes.SchemeSnapshot:
+    return core_schemes.restore_deleted_scheme(SCHEME_LIBRARY, deleted, ROLE_BY_REG)
+
+
 def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
     return core_matching.map_files_to_roles(files)
 
@@ -2234,9 +2255,20 @@ def reset_to_default_cursor_scheme() -> None:
     core_windows.reset_to_default_cursor_scheme()
 
 
-def apply_refreshed_cursor_scheme(theme_name: str, cursor_files: dict[str, str], cursor_size_pixels: int | None = None) -> None:
+def apply_refreshed_cursor_scheme(
+    theme_name: str,
+    cursor_files: dict[str, str],
+    cursor_size_pixels: int | None = None,
+    *,
+    backup: bool = True,
+) -> None:
     _sync_windows_core()
-    core_windows.apply_refreshed_cursor_scheme(theme_name, cursor_files, cursor_size_pixels)
+    core_windows.apply_refreshed_cursor_scheme(
+        theme_name,
+        cursor_files,
+        cursor_size_pixels,
+        backup=backup,
+    )
 
 
 def register_cursor_file_associations(exe_path: Path | None = None) -> None:

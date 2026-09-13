@@ -216,7 +216,7 @@ class SwitchPage(QWidget):
         if include_random:
             box.addItem("随机方案", self.backend.RANDOM_SCHEME_VALUE)
         for name in self.scheme_page.schemeNames():
-            box.addItem(name)
+            box.addItem(self.scheme_page.schemeDisplayName(name), name)
         return box
 
     def allSchemeBoxes(self) -> list[ComboBox]:
@@ -237,7 +237,7 @@ class SwitchPage(QWidget):
             if id(box) not in input_boxes:
                 box.addItem("随机方案", self.backend.RANDOM_SCHEME_VALUE)
             for name in names:
-                box.addItem(name)
+                box.addItem(self.scheme_page.schemeDisplayName(name), name)
             self.setSchemeValue(box, "" if id(box) in input_boxes and value == self.backend.RANDOM_SCHEME_VALUE else value)
         self.rebuildTimerSchemeGrid(names, selected)
         self.loading = old_loading
@@ -262,7 +262,8 @@ class SwitchPage(QWidget):
             self.timerSchemeGrid.addWidget(empty, 0, 0)
             return
         for index, name in enumerate(names):
-            button = CheckBox(name)
+            button = CheckBox(self.scheme_page.schemeDisplayName(name))
+            button.setToolTip(self.scheme_page.schemeDisplayName(name))
             button.setMinimumHeight(40)
             button.setChecked(name in selected_set)
             button.clicked.connect(self.onTimerSchemeToggled)
@@ -312,8 +313,14 @@ class SwitchPage(QWidget):
         return text if text and combo.findText(text) >= 0 else ""
 
     def setSchemeValue(self, combo: ComboBox, value: str):
-        target = "随机方案" if value == self.backend.RANDOM_SCHEME_VALUE else value
-        index = combo.findText(target)
+        index = -1
+        for candidate in range(combo.count()):
+            if str(combo.itemData(candidate) or "") == value:
+                index = candidate
+                break
+        if index < 0:
+            target = "随机方案" if value == self.backend.RANDOM_SCHEME_VALUE else value
+            index = combo.findText(target)
         combo.setCurrentIndex(index if index >= 0 else 0)
 
     def onModeSelected(self, mode: str) -> None:
@@ -470,8 +477,6 @@ class SwitchPage(QWidget):
                 picked = self.backend.resolve_input_switch_scheme(input_item, state)
                 if picked:
                     self.backend.apply_library_scheme(picked)
-                    self.scheme_page.schemeBox.setCurrentText(picked)
-                    self.scheme_page.loadScheme(picked)
             elif apply_now and mode == "week":
                 today = str(datetime.now().weekday())
                 scheme = week_items.get(today)
@@ -479,8 +484,6 @@ class SwitchPage(QWidget):
                     scheme = self.backend.pick_scheduled_scheme(scheme, "随机", 0)
                 if scheme:
                     self.backend.apply_library_scheme(scheme)
-                    self.scheme_page.schemeBox.setCurrentText(scheme)
-                    self.scheme_page.loadScheme(scheme)
             window = self.window()
             if hasattr(window, "refreshScheduleRuntime"):
                 window.refreshScheduleRuntime()

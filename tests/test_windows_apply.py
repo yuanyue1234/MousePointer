@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from cursor_core import windows
+
+
+class _FakeKey:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class WindowsCursorApplyTests(unittest.TestCase):
+    def test_apply_uses_immutable_files_and_resets_unmapped_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            incoming = root / "incoming.cur"
+            previous = root / "previous.cur"
+            default = root / "default.cur"
+            incoming.write_bytes(b"incoming")
+            previous.write_bytes(b"previous")
+            default.write_bytes(b"default")
+            writes: list[tuple[str, object]] = []
+            settings: dict[str, str] = {}
+            before = {
+                "saved_at": "now",
+                "values": {
+                    "": {"value": "Old", "type": windows.winreg.REG_SZ},
+                    "Arrow": {"value": str(previous), "type": windows.winreg.REG_EXPAND_SZ},
+                },
+            }
+
+            with (
+                mock.patch.object(windows, "APP_DATA", root / "appdata"),
+                mock.patch.object(windows, "CURSOR_BACKUP_FILE", root / "appdata" / "cursor_backup.json"),
+                mock.patch.object(windows, "APPLIED_CURSOR_ROOT", root / "appdata" / "applied_cursors"),
+                mock.patch.object(windows, "APPLIED_STATE_FILE", root / "appdata" / "current_applied.json"),
+                mock.patch.object(windows, "current_cursor_scheme_data", return_value=before),
+                mock.patch.object(windows, "default_cursor_path", return_value=default),
+                mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+                mock.patch.object(windows, "refresh_mouse_parameters") as refresh,
+                mock.patch.object(windows.winreg, "OpenKey", return_value=_FakeKey()),
+                mock.patch.object(windows.winreg, "DeleteValue"),
+                mock.patch.object(
+                    windows.winreg,
+                    "SetValueEx",
+                    side_effect=lambda _key, name, _reserved, _kind, value: writes.append((name, value)),
+                ),
+                mock.patch.object(windows, "_update_setting", side_effect=lambda name, value: settings.__setitem__(name, value)),
+            ):
+                windows.apply_cursor_scheme("New", {"Arrow": str(incoming)})
+
+                applied_arrow = next(value for name, value in writes if name == "Arrow")
+                self.assertNotEqual(Path(applied_arrow), incoming)
+                self.assertTrue(Path(applied_arrow).is_file())
+                self.assertEqual(Path(applied_arrow).read_bytes(), b"incoming")
+                incoming.unlink()
+                self.assertEqual(Path(applied_arrow).read_bytes(), b"incoming")
+
+                help_value = next(value for name, value in writes if name == "Help")
+                self.assertEqual(help_value, str(default))
+                self.assertEqual(sum(1 for name, _value in writes if name in windows.ROLE_BY_REG), len(windows.CURSOR_ROLES))
+                backup = json.loads(windows.CURSOR_BACKUP_FILE.read_text(encoding="utf-8"))
+                stable_previous = Path(backup["values"]["Arrow"]["value"])
+                self.assertNotEqual(stable_previous, previous)
+                self.assertEqual(stable_previous.read_bytes(), b"previous")
+                self.assertEqual(settings["current_scheme"], "New")
+                self.assertEqual(settings["cursor_state_uncertain"], "false")
+                applied_state = json.loads(windows.APPLIED_STATE_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(applied_state["theme"], "New")
+                self.assertEqual(Path(applied_state["files"]["Arrow"]).read_bytes(), b"incoming")
+                refresh.assert_called_once_with()
+
+    def test_apply_failure_rolls_registry_back_before_reporting_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            incoming = root / "incoming.cur"
+            previous = root / "previous.cur"
+            default = root / "default.cur"
+            incoming.write_bytes(b"incoming")
+            previous.write_bytes(b"previous")
+            default.write_bytes(b"default")
+            writes: list[tuple[str, object]] = []
+            settings: dict[str, str] = {}
+            before = {
+                "saved_at": "now",
+                "values": {
+                    "": {"value": "Old", "type": windows.winreg.REG_SZ},
+                    "Arrow": {"value": str(previous), "type": windows.winreg.REG_EXPAND_SZ},
+                },
+            }
+
+            with (
+                mock.patch.object(windows, "APP_DATA", root / "appdata"),
+                mock.patch.object(windows, "CURSOR_BACKUP_FILE", root / "appdata" / "cursor_backup.json"),
+                mock.patch.object(windows, "APPLIED_CURSOR_ROOT", root / "appdata" / "applied_cursors"),
+                mock.patch.object(windows, "APPLIED_STATE_FILE", root / "appdata" / "current_applied.json"),
+                mock.patch.object(windows, "current_cursor_scheme_data", return_value=before),
+                mock.patch.object(windows, "default_cursor_path", return_value=default),
+                mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+                mock.patch.object(windows, "refresh_mouse_parameters", side_effect=[RuntimeError("refresh failed"), None]),
+                mock.patch.object(windows.winreg, "OpenKey", return_value=_FakeKey()),
+                mock.patch.object(windows.winreg, "DeleteValue"),
+                mock.patch.object(
+                    windows.winreg,
+                    "SetValueEx",
+                    side_effect=lambda _key, name, _reserved, _kind, value: writes.append((name, value)),
+                ),
+                mock.patch.object(windows, "_update_setting", side_effect=lambda name, value: settings.__setitem__(name, value)),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "refresh failed"):
+                    windows.apply_cursor_scheme("Broken", {"Arrow": str(incoming)}, backup=False)
+
+            self.assertEqual(writes[-2:], [("", "Old"), ("Arrow", str(previous))])
+            self.assertNotIn("current_scheme", settings)
+            self.assertEqual(settings["cursor_state_uncertain"], "false")
+
+    def test_apply_marks_state_uncertain_when_refresh_and_rollback_both_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            incoming = root / "incoming.cur"
+            default = root / "default.cur"
+            incoming.write_bytes(b"incoming")
+            default.write_bytes(b"default")
+            settings: dict[str, str] = {}
+            before = {"saved_at": "now", "values": {"": {"value": "Old", "type": windows.winreg.REG_SZ}}}
+
+            with (
+                mock.patch.object(windows, "APP_DATA", root / "appdata"),
+                mock.patch.object(windows, "CURSOR_BACKUP_FILE", root / "appdata" / "cursor_backup.json"),
+                mock.patch.object(windows, "APPLIED_CURSOR_ROOT", root / "appdata" / "applied_cursors"),
+                mock.patch.object(windows, "APPLIED_STATE_FILE", root / "appdata" / "current_applied.json"),
+                mock.patch.object(windows, "current_cursor_scheme_data", return_value=before),
+                mock.patch.object(windows, "default_cursor_path", return_value=default),
+                mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+                mock.patch.object(
+                    windows,
+                    "refresh_mouse_parameters",
+                    side_effect=[RuntimeError("apply failed"), RuntimeError("rollback failed")],
+                ),
+                mock.patch.object(windows.winreg, "OpenKey", return_value=_FakeKey()),
+                mock.patch.object(windows.winreg, "DeleteValue"),
+                mock.patch.object(windows.winreg, "SetValueEx"),
+                mock.patch.object(windows, "_update_setting", side_effect=lambda name, value: settings.__setitem__(name, value)),
+                mock.patch.object(windows, "_log_error") as log_error,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "apply failed"):
+                    windows.apply_cursor_scheme("Broken", {"Arrow": str(incoming)}, backup=False)
+
+            self.assertEqual(settings["cursor_state_uncertain"], "true")
+            self.assertNotIn("current_scheme", settings)
+            self.assertTrue(any(call.args[0] == "应用鼠标方案失败且回滚未完成" for call in log_error.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()
