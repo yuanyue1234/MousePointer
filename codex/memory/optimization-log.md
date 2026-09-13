@@ -820,3 +820,29 @@
 ### Git
 
 - T4 code commit: `79d9807` (`fix: honor native cursor hotspots and ANI timing`).
+
+## 2026-09-13 - v2.7 T5 Bounded Preview Foundation
+
+### Completed
+
+- Added one shared `PreviewController` with exactly two workers, duplicate in-flight request coalescing, 64MiB estimated LRU eviction and clean shutdown.
+- Worker tasks return Pillow images/data; all QPixmap creation and widget mutation stays on the GUI thread and is guarded by page generation.
+- Moved large static/ANI preview, recent-scheme icons and resource-library previews off the GUI thread.
+- Replaced each resource card's 15-20 preview widgets with one asynchronously composed sheet. Cards still show up to 20 resources and reserve at least two rows.
+
+### Validation
+
+- Full suite passed 80 tests. Controlled tasks proved worker concurrency never exceeded two and duplicate in-flight/cached requests decoded once.
+- Actual-library role switching: P50 17.5ms, P95 22.3ms, max 24.3ms.
+- Resource decode heartbeat: P95 23.8ms, max 36.6ms; before composite sheets max was 144.4ms.
+- Main-page startup heartbeat after asynchronous recent icons: P95 18.3ms, max 30.8ms; window construction 593.9ms.
+- Visual screenshot confirmed three resource-card columns, two visible rows and complete 15-17 cursor sheets per card.
+
+### Pending
+
+- Resource-page synchronous card/model construction is still about 477ms on the actual 12-scheme library; use reusable card models or visible-range construction rather than decoding changes.
+- T6 responsive editor layout and click-selected preview; remaining T5 long-run memory/GDI packaged checks.
+
+### Git
+
+- T5 foundation commit: `f95ca31` (`perf: bound and cache cursor preview work`).
