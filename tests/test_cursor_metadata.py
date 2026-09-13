@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+import struct
 import sys
 import tempfile
 import time
@@ -15,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cursor_core import switching as core_switching
 from cursor_core import windows as core_windows
+from cursor_core.cursor_codec import parse_ani as parse_ani_bytes, parse_cur_entries
 from cursor_core.cursors import cursor_kind_summary_text as core_cursor_kind_summary_text
 from cursor_core.exporter import write_cursor_inf as core_write_cursor_inf
 from cursor_core.exporter import write_zip_from_directory as core_write_zip_from_directory
@@ -26,13 +28,15 @@ DEPENDENCY_SKIP_REASON = ""
 try:
     from PIL import Image
     import main as backend
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPixmap
     from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
     from fluent_ui import MousePointerFluentWindow, SchemePage, close_runtime_mode, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
     from ui_pages.common import DeferredPage
     from ui_pages.resource_page import ResourcePage
-    from ui_pages.scheme_widgets import CursorPreview, DropArea
+    from ui_pages.scheme_widgets import CursorPreview, DropArea, PreviewPane
     from ui_pages.switch_page import SwitchPage
 except ModuleNotFoundError as exc:
     if exc.name not in {"PIL", "PySide6", "qfluentwidgets"}:
@@ -610,12 +614,35 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertEqual(normalized.getchannel("A").getextrema(), (255, 255))
         self.assertEqual(normalized.getpixel((0, 0))[:3], (10, 20, 30))
 
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows GDI cursor renderer")
+    def test_windows_cursor_renderer_returns_nonblank_transparent_bitmap(self) -> None:
+        path = backend.default_cursor_path(backend.ROLE_BY_REG["Arrow"])
+        if path is None or not path.exists():
+            self.skipTest("系统默认箭头文件不可用")
+        image = backend.render_cursor_with_windows(path, 64)
+        self.assertIsNotNone(image)
+        alpha = image.getchannel("A")
+        self.assertIsNotNone(alpha.getbbox())
+        self.assertNotEqual(alpha.getbbox(), (0, 0, 64, 64))
+
+    def test_live_preview_places_pointer_at_effective_hotspot_without_edge_clamping(self) -> None:
+        _app = QApplication.instance() or QApplication([])
+        pane = PreviewPane()
+        pane.setPreview(QPixmap(100, 50), (1.0, 0.5))
+        try:
+            self.assertEqual(pane.previewTopLeft(QPoint(200, 100)), QPoint(101, 76))
+            self.assertEqual(pane.previewTopLeft(QPoint(0, 0)), QPoint(-99, -24))
+        finally:
+            pane.deleteLater()
+
     def test_ani_frame_cache_isolated_for_same_named_sources(self) -> None:
-        payload = b"\x00\x00\x02\x00\x01\x00" + b"frame-data" * 3
-        chunk = b"icon" + len(payload).to_bytes(4, "little") + payload
-        if len(payload) % 2:
-            chunk += b"\x00"
-        data = b"RIFF" + (len(chunk) + 4).to_bytes(4, "little") + b"ACON" + chunk
+        image = b"frame-data"
+        payload = struct.pack("<HHH", 0, 2, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 2, len(image), 22) + image
+        icon = b"icon" + len(payload).to_bytes(4, "little") + payload + (b"\x00" if len(payload) % 2 else b"")
+        fram = b"fram" + icon
+        chunks = b"anih" + (36).to_bytes(4, "little") + struct.pack("<9I", 36, 1, 1, 0, 0, 0, 0, 6, 1)
+        chunks += b"LIST" + len(fram).to_bytes(4, "little") + fram + (b"\x00" if len(fram) % 2 else b"")
+        data = b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"ACON" + chunks
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             first = root / "one" / "arrow.ani"
@@ -634,6 +661,25 @@ class CursorMetadataTests(unittest.TestCase):
             self.assertEqual(len(first_frames), 1)
             self.assertEqual(len(second_frames), 1)
             self.assertNotEqual(first_frames[0].parent, second_frames[0].parent)
+
+    def test_convert_to_cursor_rewrites_every_ani_frame_hotspot(self) -> None:
+        image = b"frame-data"
+        frame = struct.pack("<HHH", 0, 2, 1) + struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 2, len(image), 22) + image
+        icon = b"icon" + len(frame).to_bytes(4, "little") + frame + (b"\x00" if len(frame) % 2 else b"")
+        fram = b"fram" + icon
+        chunks = b"anih" + (36).to_bytes(4, "little") + struct.pack("<9I", 36, 1, 1, 0, 0, 0, 0, 6, 1)
+        chunks += b"LIST" + len(fram).to_bytes(4, "little") + fram + (b"\x00" if len(fram) % 2 else b"")
+        data = b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"ACON" + chunks
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "busy.ani"
+            output = Path(tmp) / "saved.ani"
+            source.write_bytes(data)
+
+            backend.convert_to_cursor(source, output, backend.ROLE_BY_REG["Wait"], 32, (0.75, 0.25))
+
+            entry = parse_cur_entries(parse_ani_bytes(output.read_bytes()).frames[0])[0]
+            self.assertEqual((entry.hotspot_x, entry.hotspot_y), (23, 8))
+            self.assertEqual(source.read_bytes(), data)
 
     def test_navigation_expands_only_for_maximized_or_fullscreen_window(self) -> None:
         class Panel:

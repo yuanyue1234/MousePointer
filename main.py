@@ -28,9 +28,11 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from cursor_core import importer as core_importer
+from cursor_core import cursor_codec as core_cursor_codec
 from cursor_core import exporter as core_exporter
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
+from cursor_core import rendering as core_rendering
 from cursor_core import schemes as core_schemes
 from cursor_core import storage as core_storage
 from cursor_core import switching as core_switching
@@ -644,33 +646,32 @@ def write_png_cursor(image: Image.Image, output_path: Path, role: CursorRole, si
 
 
 def rewrite_cur_hotspot(source: Path, output_path: Path, hotspot_ratio: tuple[float, float]) -> None:
-    data = bytearray(source.read_bytes())
-    if len(data) < 6:
-        shutil.copy2(source, output_path)
-        return
-    reserved, icon_type, count = struct.unpack_from("<HHH", data, 0)
-    if reserved != 0 or icon_type != 2 or count <= 0:
-        shutil.copy2(source, output_path)
-        return
-    for index in range(count):
-        offset = 6 + index * 16
-        if offset + 16 > len(data):
-            break
-        width = data[offset] or 256
-        height = data[offset + 1] or 256
-        hot_x = max(0, min(width - 1, int(round(hotspot_ratio[0] * (width - 1)))))
-        hot_y = max(0, min(height - 1, int(round(hotspot_ratio[1] * (height - 1)))))
-        struct.pack_into("<HH", data, offset + 4, hot_x, hot_y)
-    output_path.write_bytes(data)
+    output_path.write_bytes(core_cursor_codec.rewrite_cur_hotspot_bytes(source.read_bytes(), hotspot_ratio))
+
+
+def rewrite_ani_hotspot(source: Path, output_path: Path, hotspot_ratio: tuple[float, float]) -> None:
+    output_path.write_bytes(core_cursor_codec.rewrite_ani_hotspot_bytes(source.read_bytes(), hotspot_ratio))
+
+
+def cursor_hotspot_ratio(path: Path) -> tuple[float, float] | None:
+    return core_cursor_codec.path_hotspot_ratio(path)
+
+
+def cursor_is_animated(path: Path) -> bool:
+    with Path(path).open("rb") as handle:
+        return core_cursor_codec.is_ani_data(handle.read(12))
 
 
 def convert_to_cursor(source: Path, output_path: Path, role: CursorRole, size: int, hotspot_ratio: tuple[float, float] | None = None) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if source.suffix.lower() == ".cur" and hotspot_ratio:
-        rewrite_cur_hotspot(source, output_path.with_suffix(".cur"), hotspot_ratio)
-        return
     if source.suffix.lower() in {".cur", ".ani"}:
-        shutil.copy2(source, output_path.with_suffix(source.suffix.lower()))
+        data = source.read_bytes()
+        if hotspot_ratio and core_cursor_codec.is_ani_data(data):
+            output_path.write_bytes(core_cursor_codec.rewrite_ani_hotspot_bytes(data, hotspot_ratio))
+        elif hotspot_ratio and core_cursor_codec.is_cur_data(data):
+            output_path.write_bytes(core_cursor_codec.rewrite_cur_hotspot_bytes(data, hotspot_ratio))
+        else:
+            shutil.copy2(source, output_path)
         return
     write_png_cursor(image_from_path(source), output_path, role, size, hotspot_ratio)
 
@@ -880,47 +881,7 @@ def pixels_to_size_level(pixels: int) -> int:
 
 
 def render_cursor_with_windows(path: Path, size: int) -> Image.Image | None:
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    IMAGE_CURSOR = 2
-    LR_LOADFROMFILE = 0x10
-    DI_NORMAL = 0x3
-    hcursor = user32.LoadImageW(None, str(path), IMAGE_CURSOR, size, size, LR_LOADFROMFILE)
-    if not hcursor:
-        return None
-    hdc_screen = user32.GetDC(None)
-    hdc = gdi32.CreateCompatibleDC(hdc_screen)
-    hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, size, size)
-    old = gdi32.SelectObject(hdc, hbmp)
-    brush = gdi32.CreateSolidBrush(0x00FAF8F8)
-    rect = (ctypes.c_long * 4)(0, 0, size, size)
-    user32.FillRect(hdc, ctypes.byref(rect), brush)
-    user32.DrawIconEx(hdc, 0, 0, hcursor, size, size, 0, None, DI_NORMAL)
-    raw = ctypes.create_string_buffer(size * size * 4)
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [
-            ("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
-            ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
-            ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32), ("biYPelsPerMeter", ctypes.c_int32),
-            ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32),
-        ]
-    class BITMAPINFO(ctypes.Structure):
-        _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", ctypes.c_uint32 * 3)]
-    bmi = BITMAPINFO()
-    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-    bmi.bmiHeader.biWidth = size
-    bmi.bmiHeader.biHeight = -size
-    bmi.bmiHeader.biPlanes = 1
-    bmi.bmiHeader.biBitCount = 32
-    gdi32.GetDIBits(hdc, hbmp, 0, size, raw, ctypes.byref(bmi), 0)
-    gdi32.SelectObject(hdc, old)
-    gdi32.DeleteObject(hbmp)
-    gdi32.DeleteObject(brush)
-    gdi32.DeleteDC(hdc)
-    user32.ReleaseDC(None, hdc_screen)
-    user32.DestroyCursor(hcursor)
-    image = Image.frombuffer("RGBA", (size, size), raw, "raw", "BGRA", 0, 1)
-    return normalize_cursor_bitmap_alpha(image)
+    return core_rendering.render_cursor_with_windows(path, size)
 
 
 def normalize_cursor_bitmap_alpha(image: Image.Image) -> Image.Image:
@@ -2050,26 +2011,35 @@ def prepare_application_uninstall() -> None:
 
 def ani_frame_paths(path: Path) -> list[Path]:
     data = path.read_bytes()
+    metadata = core_cursor_codec.parse_ani(data)
     frames: list[Path] = []
-    offset = 0
     stat = path.stat()
     source_key = hashlib.sha256(
         f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:16]
     cache_dir = WORK_ROOT / "ani_frames" / f"{sanitize_name(path.stem)}_{source_key}"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    while True:
-        index = data.find(b"icon", offset)
-        if index < 0 or index + 8 > len(data):
-            break
-        size = int.from_bytes(data[index + 4:index + 8], "little", signed=False)
-        payload = data[index + 8:index + 8 + size]
-        if len(payload) > 22:
-            frame_path = cache_dir / f"frame_{len(frames):03d}.cur"
-            frame_path.write_bytes(payload)
+    for index, payload in enumerate(metadata.frames):
+        if payload:
+            suffix = ".cur" if core_cursor_codec.is_cur_data(payload) else ".ico"
+            frame_path = cache_dir / f"frame_{index:03d}{suffix}"
+            if not frame_path.exists() or frame_path.read_bytes() != payload:
+                frame_path.write_bytes(payload)
             frames.append(frame_path)
-        offset = index + 8 + size + (size % 2)
-    return frames[:60]
+    return frames
+
+
+def ani_playback_steps(path: Path) -> list[tuple[Path, int]]:
+    metadata = core_cursor_codec.parse_ani(Path(path).read_bytes())
+    frames = ani_frame_paths(path)
+    sequence = metadata.sequence or tuple(range(len(frames)))
+    steps: list[tuple[Path, int]] = []
+    for index, frame_index in enumerate(sequence):
+        if frame_index >= len(frames):
+            continue
+        rate = metadata.rates[index] if index < len(metadata.rates) else metadata.default_rate
+        steps.append((frames[frame_index], max(1, round(max(1, rate) * 1000 / 60))))
+    return steps
 
 
 def _sync_windows_core() -> None:

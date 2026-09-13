@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -242,9 +244,15 @@ class PreviewPane(QWidget):
         self.pixmap = QPixmap()
         self.follow = False
         self.pointer = QPoint()
+        self.hotspotRatio = (0.0, 0.0)
 
-    def setPreview(self, pixmap: QPixmap):
+    def setPreview(self, pixmap: QPixmap, hotspot_ratio: tuple[float, float] | None = None):
         self.pixmap = pixmap
+        if hotspot_ratio is not None:
+            self.hotspotRatio = (
+                max(0.0, min(1.0, float(hotspot_ratio[0]))),
+                max(0.0, min(1.0, float(hotspot_ratio[1]))),
+            )
         if self.pointer.isNull():
             self.pointer = QPoint(self.width() // 2, self.height() // 2)
         self.update()
@@ -273,6 +281,12 @@ class PreviewPane(QWidget):
         if not self.follow:
             self.pointer = self.rect().center()
 
+    def previewTopLeft(self, pointer: QPoint) -> QPoint:
+        return QPoint(
+            round(pointer.x() - self.hotspotRatio[0] * max(0, self.pixmap.width() - 1)),
+            round(pointer.y() - self.hotspotRatio[1] * max(0, self.pixmap.height() - 1)),
+        )
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -282,11 +296,8 @@ class PreviewPane(QWidget):
         if self.pixmap.isNull():
             return
         pos = self.pointer if self.follow else self.rect().center()
-        x = int(pos.x() - self.pixmap.width() * 0.12)
-        y = int(pos.y() - self.pixmap.height() * 0.12)
-        x = max(10, min(x, self.width() - self.pixmap.width() - 10))
-        y = max(10, min(y, self.height() - self.pixmap.height() - 10))
-        painter.drawPixmap(x, y, self.pixmap)
+        top_left = self.previewTopLeft(pos)
+        painter.drawPixmap(top_left, self.pixmap)
 
 
 class HotspotCanvas(QWidget):
@@ -330,7 +341,7 @@ class HotspotCanvas(QWidget):
         pos = event.position().toPoint()
         x = max(target.left(), min(pos.x(), target.right()))
         y = max(target.top(), min(pos.y(), target.bottom()))
-        self.ratio = ((x - target.x()) / max(1, target.width()), (y - target.y()) / max(1, target.height()))
+        self.ratio = ((x - target.x()) / max(1, target.width() - 1), (y - target.y()) / max(1, target.height() - 1))
         self.ratioChanged.emit(self.ratio[0], self.ratio[1])
         self.update()
 
@@ -345,6 +356,11 @@ class HotspotDialog(QDialog):
             "QDialogButtonBox QPushButton { color: #0f172a; background: #ffffff; border: 1px solid #dbe4f0; border-radius: 6px; padding: 6px 12px; }"
         )
         self.ratio = ratio
+        try:
+            self.nativeRatio = backend.cursor_hotspot_ratio(path) if path and path.exists() else None
+        except Exception:
+            self.nativeRatio = None
+        self.nativeRatio = self.nativeRatio or role.hotspot_ratio
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(10)
@@ -357,6 +373,22 @@ class HotspotDialog(QDialog):
         self.canvas = HotspotCanvas(pixmap, ratio)
         self.canvas.ratioChanged.connect(self.onRatioChanged)
         layout.addWidget(self.canvas)
+        value_row = QHBoxLayout()
+        self.xValue = QDoubleSpinBox()
+        self.yValue = QDoubleSpinBox()
+        for label, box, value in (("X", self.xValue, ratio[0]), ("Y", self.yValue, ratio[1])):
+            box.setRange(0.0, 1.0)
+            box.setDecimals(3)
+            box.setSingleStep(0.01)
+            box.setPrefix(f"{label}  ")
+            box.setValue(value)
+            value_row.addWidget(box)
+        self.resetButton = PushButton("恢复文件原始焦点")
+        self.resetButton.clicked.connect(lambda: self.onRatioChanged(*self.nativeRatio))
+        value_row.addWidget(self.resetButton)
+        layout.addLayout(value_row)
+        self.xValue.valueChanged.connect(lambda value: self.onNumericChanged(value, self.yValue.value()))
+        self.yValue.valueChanged.connect(lambda value: self.onNumericChanged(self.xValue.value(), value))
         self.valueText = CaptionLabel("")
         self.valueText.setTextColor("#64748b", "#94a3b8")
         layout.addWidget(self.valueText)
@@ -371,7 +403,7 @@ class HotspotDialog(QDialog):
         try:
             if path and path.exists():
                 image = None
-                if path.suffix.lower() == ".ani":
+                if backend.cursor_is_animated(path):
                     frames = backend.ani_frame_paths(path)
                     if frames:
                         path = frames[0]
@@ -392,8 +424,17 @@ class HotspotDialog(QDialog):
         return QPixmap(str(role_icon_path(backend, role))).scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
     def onRatioChanged(self, x: float, y: float):
-        self.ratio = (x, y)
-        self.valueText.setText(f"焦点：X {x:.2f} / Y {y:.2f}")
+        self.ratio = (max(0.0, min(1.0, x)), max(0.0, min(1.0, y)))
+        for box, value in ((self.xValue, self.ratio[0]), (self.yValue, self.ratio[1])):
+            blocked = box.blockSignals(True)
+            box.setValue(value)
+            box.blockSignals(blocked)
+        self.canvas.ratio = self.ratio
+        self.canvas.update()
+        self.valueText.setText(f"焦点：X {self.ratio[0]:.2f} / Y {self.ratio[1]:.2f}")
+
+    def onNumericChanged(self, x: float, y: float) -> None:
+        self.onRatioChanged(float(x), float(y))
 
 
 class CursorPreviewWindow(QDialog):
@@ -401,8 +442,9 @@ class CursorPreviewWindow(QDialog):
         super().__init__(parent)
         self.backend = backend
         self.path = path
-        self.frames: list[QPixmap] = []
+        self.frames: list[tuple[QPixmap, int]] = []
         self.frameIndex = 0
+        self.animationStartedAt = 0.0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.nextFrame)
         self.setWindowTitle(f"{backend.APP_NAME} - 光标预览")
@@ -459,11 +501,14 @@ class CursorPreviewWindow(QDialog):
         self.kind.setText(f"类型：{path.suffix.lower()}  {'动' if badge == '动' else '静' if badge == '静' else ''}".strip())
         try:
             if path.suffix.lower() == ".ani":
-                frame_paths = self.backend.ani_frame_paths(path)[:36]
-                if frame_paths:
-                    self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(frame, (200, 200), 128), 200) for frame in frame_paths]
+                frame_steps = self.backend.ani_playback_steps(path)
+                if frame_steps:
+                    self.frames = [
+                        (pixmap_from_image(self.backend.cursor_preview_image_sized(frame, (200, 200), 128), 200), duration)
+                        for frame, duration in frame_steps
+                    ]
                 else:
-                    self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200)]
+                    self.frames = [(pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200), 90)]
             else:
                 if path.suffix.lower() == ".cur":
                     image = self.backend.render_cursor_with_windows(path, 200)
@@ -472,12 +517,13 @@ class CursorPreviewWindow(QDialog):
                     image = fit_alpha_to_canvas(image, 200, 20)
                 else:
                     image = self.backend.cursor_preview_image_sized(path, (200, 200), 128)
-                self.frames = [pixmap_from_image(image, 200)]
+                self.frames = [(pixmap_from_image(image, 200), 0)]
             if not self.frames:
                 raise RuntimeError("没有生成可用预览。")
-            self.preview.setPixmap(self.frames[0])
+            self.preview.setPixmap(self.frames[0][0])
             if len(self.frames) > 1:
-                self.timer.start(90)
+                self.animationStartedAt = time.monotonic()
+                self.nextFrame()
             self.message.setText("")
             self.message.setVisible(False)
         except Exception as exc:
@@ -489,8 +535,20 @@ class CursorPreviewWindow(QDialog):
     def nextFrame(self) -> None:
         if not self.frames:
             return
-        self.preview.setPixmap(self.frames[self.frameIndex % len(self.frames)])
-        self.frameIndex += 1
+        total = sum(frame[1] for frame in self.frames)
+        position = int((time.monotonic() - self.animationStartedAt) * 1000) % max(1, total)
+        elapsed = 0
+        selected_index = 0
+        next_delay = self.frames[0][1]
+        for index, (_pixmap, duration) in enumerate(self.frames):
+            if position < elapsed + duration:
+                selected_index = index
+                next_delay = elapsed + duration - position
+                break
+            elapsed += duration
+        self.preview.setPixmap(self.frames[selected_index][0])
+        self.frameIndex = selected_index
+        self.timer.start(max(1, next_delay))
 
 
 class CursorRow(QWidget):

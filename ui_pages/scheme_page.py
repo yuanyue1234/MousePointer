@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 
@@ -113,9 +114,10 @@ class SchemePage(QWidget):
         self.current_preview = "Arrow"
         self.sizeLevel = 3
         self._schemeNamesCache: list[str] | None = None
-        self.animationFrames: list[QPixmap] = []
+        self.animationFrames: list[tuple[QPixmap, tuple[float, float], int]] = []
         self.animationIndex = 0
-        self.animationPixmapCache: OrderedDict[tuple[str, int, int, int], list[QPixmap]] = OrderedDict()
+        self.animationPixmapCache: OrderedDict[tuple, list[tuple[QPixmap, tuple[float, float], int]]] = OrderedDict()
+        self.animationStartedAt = 0.0
         self.schemeIconGeneration = 0
         self.schemeIconQueue: list[tuple[int, str, object, Path | None]] = []
         self.schemeIconBatchScheduled = False
@@ -1127,7 +1129,17 @@ class SchemePage(QWidget):
         if not role:
             return
         path = self.selected.get(reg_name)
-        ratio = self.hotspots.get(reg_name, role.hotspot_ratio)
+        ratio = self.hotspots.get(reg_name)
+        native_ratio = None
+        if path and path.exists() and path.suffix.lower() in {".cur", ".ani"}:
+            try:
+                native_ratio = self.backend.cursor_hotspot_ratio(path)
+            except Exception as exc:
+                self.backend.log_error("读取鼠标焦点失败", exc)
+        if path and path.exists() and self.backend.cursor_is_animated(path) and native_ratio is None:
+            self.showWarn("暂不支持修改焦点", "此 ANI 使用 ICO 动画帧，可以导入、预览和应用，但不能安全改写焦点。")
+            return
+        ratio = ratio or native_ratio or role.hotspot_ratio
         dialog = HotspotDialog(self.backend, role, path, ratio, self)
         if dialog.exec() == QDialog.Accepted:
             self.hotspots[reg_name] = dialog.ratio
@@ -1145,17 +1157,21 @@ class SchemePage(QWidget):
             self.set_translated_text(self.previewName, role.label, self.backend)
         self.previewFile.setText(str(path) if path else self.tr_text("未选择", self.ui_english_enabled(self.backend)))
         if not path or not path.exists():
-            self.largePreview.setPreview(self.renderRoleIconPixmap(role))
+            self.largePreview.setPreview(self.renderRoleIconPixmap(role), role.hotspot_ratio if role else (0.0, 0.0))
             return
         try:
-            if path.suffix.lower() == ".ani":
+            hotspot_override = self.hotspots.get(reg_name)
+            if self.backend.cursor_is_animated(path):
                 stat = path.stat()
                 cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
-                cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, cursor_size)
+                cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, cursor_size, hotspot_override)
                 cached = self.animationPixmapCache.get(cache_key)
                 if cached is None:
-                    frames = self.backend.ani_frame_paths(path)
-                    cached = [self.renderPreviewPixmap(frame) for frame in frames[:36]]
+                    frames = self.backend.ani_playback_steps(path)
+                    cached = [
+                        (self.renderPreviewPixmap(frame), hotspot_override or self.hotspotRatioForPath(frame, role), duration)
+                        for frame, duration in frames
+                    ]
                     if cached:
                         self.animationPixmapCache[cache_key] = cached
                         self.animationPixmapCache.move_to_end(cache_key)
@@ -1165,10 +1181,13 @@ class SchemePage(QWidget):
                     self.animationPixmapCache.move_to_end(cache_key)
                 if cached:
                     self.animationFrames = list(cached)
+                    self.animationStartedAt = time.monotonic()
                     self.nextAnimationFrame()
-                    self.animationTimer.start(90)
                     return
-            self.largePreview.setPreview(self.renderPreviewPixmap(path))
+            self.largePreview.setPreview(
+                self.renderPreviewPixmap(path),
+                hotspot_override or self.hotspotRatioForPath(path, role),
+            )
         except Exception as exc:
             self.largePreview.clearPreview()
             self.backend.log_error("Fluent 预览失败", exc)
@@ -1177,6 +1196,16 @@ class SchemePage(QWidget):
         cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
         image = self.backend.cursor_preview_image_sized(path, (cursor_size, cursor_size), cursor_size)
         return pixmap_from_image(image)
+
+    def hotspotRatioForPath(self, path: Path, role) -> tuple[float, float]:
+        if path.suffix.lower() in {".cur", ".ani"}:
+            try:
+                ratio = self.backend.cursor_hotspot_ratio(path)
+                if ratio is not None:
+                    return ratio
+            except Exception as exc:
+                self.backend.log_error("读取预览焦点失败", exc)
+        return role.hotspot_ratio if role else (0.0, 0.0)
 
     def renderRoleIconPixmap(self, role) -> QPixmap:
         if not role:
@@ -1199,8 +1228,21 @@ class SchemePage(QWidget):
     def nextAnimationFrame(self):
         if not self.animationFrames:
             return
-        self.largePreview.setPreview(self.animationFrames[self.animationIndex % len(self.animationFrames)])
-        self.animationIndex += 1
+        total = sum(step[2] for step in self.animationFrames)
+        position = int((time.monotonic() - self.animationStartedAt) * 1000) % max(1, total)
+        elapsed = 0
+        selected_index = 0
+        next_delay = self.animationFrames[0][2]
+        for index, (_pixmap, _hotspot, duration) in enumerate(self.animationFrames):
+            if position < elapsed + duration:
+                selected_index = index
+                next_delay = elapsed + duration - position
+                break
+            elapsed += duration
+        pixmap, hotspot, _duration = self.animationFrames[selected_index]
+        self.largePreview.setPreview(pixmap, hotspot)
+        self.animationIndex = selected_index
+        self.animationTimer.start(max(1, next_delay))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
