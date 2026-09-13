@@ -28,6 +28,7 @@ class ResourcePage(QWidget):
         scheme_page,
         parent=None,
         *,
+        library_events=None,
         drop_area_cls,
         cursor_preview_cls,
         open_file_names,
@@ -39,6 +40,7 @@ class ResourcePage(QWidget):
         super().__init__(parent)
         self.backend = backend
         self.scheme_page = scheme_page
+        self.library_events = library_events
         self.drop_area_cls = drop_area_cls
         self.cursor_preview_cls = cursor_preview_cls
         self.open_file_names = open_file_names
@@ -59,6 +61,10 @@ class ResourcePage(QWidget):
         self.previewResizeTimer = QTimer(self)
         self.previewResizeTimer.setSingleShot(True)
         self.previewResizeTimer.timeout.connect(self.applyPreviewSizeChange)
+        self.libraryRefreshTimer = QTimer(self)
+        self.libraryRefreshTimer.setSingleShot(True)
+        self.libraryRefreshTimer.setInterval(80)
+        self.libraryRefreshTimer.timeout.connect(self.renderPreservingScroll)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -150,14 +156,31 @@ class ResourcePage(QWidget):
         self.previewLargerButton.clicked.connect(lambda: self.changePreviewSize(4))
         self.previewSizeSlider.valueChanged.connect(self.onPreviewSizeChanged)
         self.loadedOnce = False
+        self.libraryDirty = False
+        if self.library_events is not None:
+            self.library_events.changed.connect(self.onLibraryChanged)
         self.cards.addWidget(CaptionLabel("进入资源库页面后再加载资源预览。"))
         self.updateSelectionControls()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not self.loadedOnce:
+        if not self.loadedOnce or self.libraryDirty:
             self.loadedOnce = True
+            self.libraryDirty = False
             QTimer.singleShot(0, self.render)
+
+    def onLibraryChanged(self, _change) -> None:
+        self.libraryDirty = True
+        if self.loadedOnce and self.isVisible():
+            self.libraryDirty = False
+            self.libraryRefreshTimer.start()
+
+    def renderPreservingScroll(self) -> None:
+        vertical = self.cardScroll.verticalScrollBar().value()
+        horizontal = self.cardScroll.horizontalScrollBar().value()
+        self.render()
+        QTimer.singleShot(0, lambda: self.cardScroll.verticalScrollBar().setValue(vertical))
+        QTimer.singleShot(0, lambda: self.cardScroll.horizontalScrollBar().setValue(horizontal))
 
     def resourceGridColumns(self) -> int:
         width = self.cardScroll.viewport().width() if hasattr(self.cardScroll, "viewport") else self.width()
@@ -388,6 +411,13 @@ class ResourcePage(QWidget):
         selected = self.selectedResourceName()
         if not selected:
             return
+        key = self.backend.sanitize_name(selected)
+        if self.scheme_page.editorSaveController.hasWorkFor(key):
+            self.scheme_page.showWarn("正在保存", "请等待该方案保存完成后再从资源库删除。")
+            return
+        if self.scheme_page.editorSaveController.failedDraft(key) is not None:
+            self.scheme_page.showWarn("存在未保存修改", "请先处理编辑页的保存失败，再删除该方案。")
+            return
         trash_root = self.backend.WORK_ROOT / "resource_trash"
         trash_root.mkdir(parents=True, exist_ok=True)
         stamp = int(time.time())
@@ -406,7 +436,10 @@ class ResourcePage(QWidget):
             self.deleted[selected] = target
             self.selectedName = None
             self.scheme_page.refreshSchemes()
-            self.render()
+            if self.library_events is not None:
+                self.library_events.publish("deleted", selected)
+            else:
+                self.render()
             InfoBar.success(
                 title="删除完成",
                 content=f"已移动到回收区：{selected}。误删可从 build/resource_trash 恢复。",
@@ -441,7 +474,10 @@ class ResourcePage(QWidget):
             self.scheme_page.refreshSchemes()
             if imported and imported[-1] in self.scheme_page.schemeNames(include_resource_only=True):
                 self.scheme_page.schemeBox.setCurrentText(imported[-1])
-            self.render()
+            if self.library_events is not None and imported:
+                self.library_events.publish("imported", *imported)
+            else:
+                self.render()
             self.scheme_page.showImportSummary(imported)
 
         self.scheme_page.runTask("正在导入资源", work, done)

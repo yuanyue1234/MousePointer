@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from cursor_core.cursors import ROLE_BY_REG
+from cursor_core.exporter import stage_scheme_payload
 from cursor_core.schemes import (
     SchemeConflictError,
     SchemeManifestError,
@@ -143,6 +144,27 @@ class SchemeStoreTests(unittest.TestCase):
 
             with self.assertRaises(SchemeManifestError):
                 load_scheme(library, "test", ROLE_BY_REG)
+
+    def test_distribution_payload_uses_committed_snapshot_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "schemes"
+            prepared, manifest = self._prepared(root, b"cursor")
+            extras = prepared / "extras"
+            extras.mkdir()
+            (extras / "spare.cur").write_bytes(b"spare")
+            sources = prepared / "sources"
+            sources.mkdir()
+            (sources / "arrow.png").write_bytes(b"original")
+            manifest["extras"] = ["extras/spare.cur"]
+            manifest["source_files"] = {"arrow.cur": "sources/arrow.png"}
+            snapshot = commit_prepared_scheme(library, "test", prepared, manifest, ROLE_BY_REG, expected_revision=0)
+
+            files = stage_scheme_payload(snapshot, root / "package", include_extras=True)
+
+            self.assertEqual((root / "package" / "assets" / files["Arrow"]).read_bytes(), b"cursor")
+            self.assertEqual([path.read_bytes() for path in (root / "package" / "extras").iterdir()], [b"spare"])
+            self.assertEqual([path.read_bytes() for path in (root / "package" / "sources").iterdir()], [b"original"])
 
 
 if __name__ == "__main__":

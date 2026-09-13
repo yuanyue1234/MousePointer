@@ -6,7 +6,6 @@ import subprocess
 import tempfile
 import threading
 from collections import OrderedDict
-from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -42,11 +41,14 @@ from qfluentwidgets import (
     ToolButton,
 )
 
-from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, same_resource, unassign_role
+from cursor_core.editor_save import EditorSaveRequest, EditorSaveResult, persist_editor_save
+from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, unassign_role
+from cursor_core.exporter import stage_scheme_payload
 from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS, replacement_resource_content_reason
 from cursor_core.preview import fit_alpha_to_canvas
 
 from .common import TaskSignal
+from .editor_controller import EditorSaveController, EditorSaveFailure
 from .i18n import set_translated_text as default_set_translated_text
 from .i18n import tr_text as default_tr_text
 from .i18n import ui_english_enabled as default_ui_english_enabled
@@ -75,6 +77,7 @@ class SchemePage(QWidget):
         backend,
         parent=None,
         *,
+        library_events=None,
         open_path=None,
         open_url=None,
         open_file_name=None,
@@ -88,6 +91,7 @@ class SchemePage(QWidget):
     ):
         super().__init__(parent)
         self.backend = backend
+        self.libraryEvents = library_events
         self.open_path = open_path or default_open_path
         self.open_url = open_url or default_open_url
         self.open_file_name = open_file_name or default_open_file_name
@@ -104,6 +108,8 @@ class SchemePage(QWidget):
         self.extraFiles: list[Path] = []
         self.resourceSources: dict[str, Path] = {}
         self.schemeRevision = 0
+        self._saveGeneration = 0
+        self._saveActions: dict[str, tuple[object, object | None]] = {}
         self.current_preview = "Arrow"
         self.sizeLevel = 3
         self._schemeNamesCache: list[str] | None = None
@@ -130,6 +136,13 @@ class SchemePage(QWidget):
         self.splitterSaveTimer = QTimer(self)
         self.splitterSaveTimer.setSingleShot(True)
         self.splitterSaveTimer.timeout.connect(self.persistPreviewWidth)
+        self.editorSaveController = EditorSaveController(
+            lambda request: persist_editor_save(request, self.backend.ROLE_BY_REG, self.backend.convert_to_cursor),
+            self,
+        )
+        self.editorSaveController.saveStarted.connect(self.startEditorSave)
+        self.editorSaveController.saved.connect(self.finishEditorSave)
+        self.editorSaveController.failed.connect(self.failEditorSave)
 
         root = QBoxLayout(QBoxLayout.LeftToRight, self)
         self.rootLayout = root
@@ -618,6 +631,14 @@ class SchemePage(QWidget):
         self.schemeIconBatchScheduled = True
         QTimer.singleShot(0, self.loadSchemeIconBatch)
 
+    def refreshSchemeIcon(self, name: str) -> None:
+        button = self.schemeButtons.get(name)
+        if button is None:
+            return
+        self.schemeIconQueue = [item for item in self.schemeIconQueue if item[1] != name]
+        self.schemeIconQueue.append((self.schemeIconGeneration, name, button, self.schemeArrowPath(name)))
+        self.scheduleSchemeIconBatch()
+
     def loadSchemeIconBatch(self) -> None:
         self.schemeIconBatchScheduled = False
         loaded = 0
@@ -728,6 +749,7 @@ class SchemePage(QWidget):
             files = snapshot.files
             manifest = snapshot.manifest
             self.schemeRevision = snapshot.revision
+            self.editorSaveController.seedRevision(snapshot.key, snapshot.revision)
             self.selected = {reg: scheme_dir / file_name for reg, file_name in files.items() if (scheme_dir / file_name).exists()}
             self.hotspots = {}
             for reg, value in manifest.get("hotspots", {}).items():
@@ -860,41 +882,99 @@ class SchemePage(QWidget):
         except OSError:
             return os.path.normcase(str(path.absolute()))
 
-    def sourceForResource(self, path: Path) -> Path:
-        return self.resourceSources.get(self.resourceKey(path), path)
+    def publishLibraryChange(self, action: str, *names: str) -> None:
+        if self.libraryEvents is not None:
+            self.libraryEvents.publish(action, *names)
 
-    def stageSourceAssociations(
+    def captureEditorSave(self, *, notify: bool = False) -> EditorSaveRequest:
+        theme = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
+        self._saveGeneration += 1
+        generation = self._saveGeneration
+        return EditorSaveRequest(
+            key=theme,
+            generation=generation,
+            expected_revision=self.schemeRevision,
+            library=Path(self.backend.SCHEME_LIBRARY),
+            work_root=Path(self.backend.WORK_ROOT),
+            selected=tuple((reg_name, Path(path)) for reg_name, path in self.selected.items()),
+            extras=tuple(Path(path) for path in self.extraFiles),
+            hotspots=tuple((reg_name, (float(point[0]), float(point[1]))) for reg_name, point in self.hotspots.items()),
+            resource_sources=tuple((key, Path(path)) for key, path in self.resourceSources.items()),
+            cursor_size=self.backend.size_level_to_pixels(self.sizeLevel),
+            notify=notify,
+        )
+
+    def queueEditorSave(
         self,
-        staged_scheme: Path,
-        files: dict[str, str],
-        extra_names: list[str],
-    ) -> dict[str, str]:
-        sources_dir = staged_scheme / "sources"
-        links: dict[str, str] = {}
+        *,
+        notify: bool = False,
+        immediate: bool = False,
+        on_saved=None,
+        on_failed=None,
+    ) -> None:
+        request = self.captureEditorSave(notify=notify)
+        self.status.setText("等待保存...")
+        request = self.editorSaveController.submit(
+            request,
+            immediate=immediate,
+            protected=on_saved is not None,
+        )
+        if on_saved is not None:
+            self._saveActions[request.task_id] = (on_saved, on_failed)
 
-        def add_link(generated: str, resource: Path, prefix: str) -> None:
-            source = self.sourceForResource(resource)
-            has_explicit_source = self.resourceKey(resource) in self.resourceSources
-            if not has_explicit_source and resource.suffix.lower() in {".cur", ".ani"}:
-                return
-            if not source.is_file():
-                raise RuntimeError(f"原始素材不存在：{source}")
-            sources_dir.mkdir(parents=True, exist_ok=True)
-            output_name = self.uniqueFileName(sources_dir, f"{prefix}{source.suffix.lower()}")
-            target = sources_dir / output_name
-            if not same_resource(source, target):
-                shutil.copy2(source, target)
-            links[generated] = f"sources/{output_name}"
+    def hasPendingEditorSave(self) -> bool:
+        return self.editorSaveController.hasWork()
 
-        for reg_name, generated in files.items():
-            resource = self.selected.get(reg_name)
-            if resource is not None:
-                add_link(generated, resource, reg_name.lower())
+    def hasFailedEditorSave(self) -> bool:
+        return self.editorSaveController.hasFailedDrafts()
 
-        valid_extras = [path for path in self.extraFiles if not self.resource_filter_reason(path)]
-        for index, (generated, resource) in enumerate(zip(extra_names, valid_extras), start=1):
-            add_link(generated, resource, f"extra_{index}")
-        return links
+    def retryFailedEditorSaves(self) -> bool:
+        return self.editorSaveController.retryAllFailed()
+
+    def startPendingEditorSave(self) -> None:
+        self.editorSaveController.startNext()
+
+    def startEditorSave(self, request: EditorSaveRequest) -> None:
+        if self.backend.sanitize_name(self.schemeBox.currentText() or "新方案") == request.key:
+            self.status.setText("正在保存...")
+
+    def finishEditorSave(self, result: EditorSaveResult) -> None:
+        request = result.request
+        snapshot = result.snapshot
+        current_key = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
+        is_latest = self.editorSaveController.isLatest(request)
+        if current_key == snapshot.key:
+            self.schemeRevision = snapshot.revision
+        if current_key == snapshot.key and is_latest:
+            self.selected = {reg_name: snapshot.scheme_dir / file_name for reg_name, file_name in snapshot.files.items()}
+            self.extraFiles = [snapshot.scheme_dir / name for name in snapshot.extras]
+            self.applyCommittedSources(snapshot)
+            for reg_name, row in self.rows.items():
+                row.setPath(self.selected.get(reg_name))
+            self.ensureSchemeInBox(snapshot.key)
+            self.updateExtraBox()
+            self.updateFirstRunState()
+            self.status.setText("已保存")
+            if request.notify:
+                self.showInfo("保存完成", f"已保存：{snapshot.name}")
+        self.invalidateSchemeCache()
+        self.refreshSchemeIcon(snapshot.key)
+        self.publishLibraryChange("saved", snapshot.key)
+        action = self._saveActions.pop(request.task_id, None)
+        if action is not None:
+            action[0](snapshot)
+
+    def failEditorSave(self, failure: EditorSaveFailure) -> None:
+        self.backend.log_error("Fluent 自动保存失败", RuntimeError(failure.message))
+        request = failure.request
+        current_key = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
+        if current_key == request.key:
+            self.status.setText(f"保存失败：{failure.message}")
+            if request.notify:
+                self.showWarn("保存失败", failure.message)
+        action = self._saveActions.pop(request.task_id, None)
+        if action is not None and action[1] is not None:
+            action[1](failure.message)
 
     def applyCommittedSources(self, snapshot) -> None:
         self.resourceSources = {
@@ -909,13 +989,11 @@ class SchemePage(QWidget):
         except Exception:
             self.extraFiles = [item for item in self.extraFiles if item != path]
         self.updateExtraBox()
-        QApplication.processEvents()
         self.autoSaveCurrentScheme()
 
     def clearExtraResources(self) -> None:
         self.extraFiles = []
         self.updateExtraBox()
-        QApplication.processEvents()
         self.autoSaveCurrentScheme()
 
     def uniqueFileName(self, folder: Path, file_name: str) -> str:
@@ -964,20 +1042,6 @@ class SchemePage(QWidget):
             extra_names.append(f"extras/{output_name}")
         return extra_names
 
-    def persistExtraFiles(self, refresh_ui: bool = True) -> None:
-        scheme_dir = self.currentSchemeDir()
-        if not scheme_dir or not (scheme_dir / "scheme.json").exists():
-            return
-        staged = self.stageExtraFiles(self.backend.WORK_ROOT / "fluent_extra_stage")
-        extra_names = self.copyExtraFilesToScheme(scheme_dir, staged)
-        manifest_path = scheme_dir / "scheme.json"
-        manifest = self.backend.read_json_dict(manifest_path)
-        manifest["extras"] = extra_names
-        self.backend.write_json_atomic(manifest_path, manifest)
-        self.extraFiles = [scheme_dir / name for name in extra_names if (scheme_dir / name).exists()]
-        if refresh_ui:
-            self.updateExtraBox()
-
     def ensureSchemeInBox(self, theme: str) -> None:
         exists = False
         for index in range(self.schemeBox.count()):
@@ -993,51 +1057,7 @@ class SchemePage(QWidget):
     def autoSaveCurrentScheme(self) -> None:
         if self.loadingScheme:
             return
-        theme = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
-        temporary_root: Path | None = None
-        try:
-            self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
-            temporary_root = Path(tempfile.mkdtemp(prefix="scheme_autosave_", dir=self.backend.WORK_ROOT))
-            package_dir = temporary_root / "package"
-            extra_stage = temporary_root / "extra_stage"
-            files = self.prepareAssets(package_dir)
-            staged_extras = self.stageExtraFiles(extra_stage)
-            scheme_dir = self.backend.SCHEME_LIBRARY / theme
-            staged_scheme = temporary_root / "scheme"
-            shutil.copytree(package_dir / "assets", staged_scheme)
-            extra_names = self.copyExtraFilesToScheme(staged_scheme, staged_extras)
-            source_files = self.stageSourceAssociations(staged_scheme, files, extra_names)
-            manifest = {
-                "name": theme,
-                "files": files,
-                "extras": extra_names,
-                "hotspots": {reg: [ratio[0], ratio[1]] for reg, ratio in self.hotspots.items()},
-                "source_files": source_files,
-            }
-            snapshot = self.backend.commit_prepared_scheme(
-                theme,
-                staged_scheme,
-                manifest,
-                self.schemeRevision,
-            )
-            self.schemeRevision = snapshot.revision
-            self.invalidateSchemeCache()
-            self.selected = {reg_name: scheme_dir / file_name for reg_name, file_name in snapshot.files.items()}
-            self.extraFiles = [scheme_dir / name for name in snapshot.extras]
-            self.applyCommittedSources(snapshot)
-            for reg_name, row in self.rows.items():
-                row.setPath(self.selected.get(reg_name))
-            self.ensureSchemeInBox(theme)
-            self.updateExtraBox()
-            self.updateLargePreview(self.current_preview)
-            self.updateFirstRunState()
-            self.status.setText("已自动保存")
-        except Exception as exc:
-            self.backend.log_error("Fluent 自动保存失败", exc)
-            self.status.setText(f"自动保存失败：{exc}")
-        finally:
-            if temporary_root is not None:
-                shutil.rmtree(temporary_root, ignore_errors=True)
+        self.queueEditorSave()
 
     def importExtraResources(self):
         files = self.open_file_names(
@@ -1339,6 +1359,8 @@ class SchemePage(QWidget):
                 self._selectAfterRefresh = imported[-1]
             if imported or self.importResourceOnly or self.importSkipped or self.importFiltered or self.importFailed:
                 self.showImportSummary(imported)
+            if imported:
+                self.publishLibraryChange("imported", *imported)
 
         self.runTask(title, work, done, with_progress=True, cancellable=True)
 
@@ -1489,101 +1511,12 @@ class SchemePage(QWidget):
                 return f"文件不存在：{path}"
         return None
 
-    def prepareAssets(self, package_dir: Path) -> dict[str, str]:
-        assets_dir = package_dir / "assets"
-        if assets_dir.exists():
-            shutil.rmtree(assets_dir)
-        assets_dir.mkdir(parents=True, exist_ok=True)
-        files: dict[str, str] = {}
-        cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
-        for reg_name, source in self.selected.items():
-            role = self.backend.ROLE_BY_REG[reg_name]
-            source = self.sourceForResource(source)
-            before = source.stat()
-            source_signature = (before.st_size, before.st_mtime_ns)
-            suffix = source.suffix.lower()
-            output_name = f"{role.file_stem}{suffix if suffix in {'.cur', '.ani'} else '.cur'}"
-            output = assets_dir / output_name
-            self.backend.convert_to_cursor(source, output.with_suffix(".cur") if suffix not in {".cur", ".ani"} else output, role, cursor_size, self.hotspots.get(reg_name))
-            after = source.stat()
-            if source_signature != (after.st_size, after.st_mtime_ns):
-                raise RuntimeError(f"源文件在保存期间发生变化，请重试：{source}")
-            files[reg_name] = output_name
-        return files
-
-    def installAssetsToScheme(self, theme: str, files: dict[str, str], assets_dir: Path) -> Path:
-        target_dir = self.backend.INSTALLED_LIBRARY / theme
-        if target_dir.exists():
-            shutil.rmtree(target_dir)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for name in files.values():
-            shutil.copy2(assets_dir / name, target_dir / name)
-        return target_dir
-
-    def writeManifest(
-        self,
-        theme: str,
-        files: dict[str, str],
-        folder: Path,
-        extras: list[str] | None = None,
-        hotspots: dict[str, tuple[float, float]] | None = None,
-        *,
-        resource_only: bool = False,
-        import_note: str = "",
-    ):
-        folder.mkdir(parents=True, exist_ok=True)
-        manifest = {"name": theme, "files": files, "order": self.backend.time.time(), "saved_at": datetime.now().isoformat()}
-        if extras:
-            manifest["extras"] = extras
-        if resource_only:
-            manifest["resource_only"] = True
-        if import_note:
-            manifest["import_note"] = import_note
-        hotspot_data = self.hotspots if hotspots is None else hotspots
-        if hotspot_data:
-            manifest["hotspots"] = {reg: [ratio[0], ratio[1]] for reg, ratio in hotspot_data.items()}
-        self.backend.write_json_atomic(folder / "scheme.json", manifest)
-
     def saveScheme(self):
         error = self.validate()
         if error:
             self.showWarn("还不能保存", error)
             return
-        theme = self.backend.sanitize_name(self.schemeBox.currentText() or "新方案")
-        temporary_root: Path | None = None
-        try:
-            self.backend.WORK_ROOT.mkdir(parents=True, exist_ok=True)
-            temporary_root = Path(tempfile.mkdtemp(prefix="scheme_save_", dir=self.backend.WORK_ROOT))
-            package_dir = temporary_root / "package"
-            files = self.prepareAssets(package_dir)
-            staged_extras = self.stageExtraFiles(temporary_root / "extra_stage")
-            staged_scheme = temporary_root / "scheme"
-            shutil.copytree(package_dir / "assets", staged_scheme)
-            extra_names = self.copyExtraFilesToScheme(staged_scheme, staged_extras)
-            source_files = self.stageSourceAssociations(staged_scheme, files, extra_names)
-            manifest = {
-                "name": theme,
-                "files": files,
-                "extras": extra_names,
-                "hotspots": {reg: [ratio[0], ratio[1]] for reg, ratio in self.hotspots.items()},
-                "source_files": source_files,
-            }
-            snapshot = self.backend.commit_prepared_scheme(
-                theme,
-                staged_scheme,
-                manifest,
-                self.schemeRevision,
-            )
-            self.schemeRevision = snapshot.revision
-            self.refreshSchemes()
-            self.schemeBox.setCurrentText(theme)
-            self.loadScheme(theme)
-            self.showInfo("保存完成", f"已保存：{theme}")
-        except Exception as exc:
-            self.showError("保存失败", exc)
-        finally:
-            if temporary_root is not None:
-                shutil.rmtree(temporary_root, ignore_errors=True)
+        self.queueEditorSave(notify=True, immediate=True)
 
     def applyScheme(self):
         error = self.validate()
@@ -1595,23 +1528,22 @@ class SchemePage(QWidget):
         theme = self.backend.sanitize_name(self.schemeBox.currentText() or "当前方案")
         pixels = self.backend.size_level_to_pixels(self.sizeLevel)
 
-        def work():
-            direct_files = {
-                reg_name: str(path)
-                for reg_name, path in self.selected.items()
-                if path.exists() and path.suffix.lower() in {".cur", ".ani"}
-            }
-            if len(direct_files) == len(self.selected):
-                self.backend.apply_refreshed_cursor_scheme(theme, direct_files, pixels)
-            else:
-                package_dir = self.backend.WORK_ROOT / "fluent_current_theme"
-                files = self.prepareAssets(package_dir)
-                target_dir = self.installAssetsToScheme(theme, files, package_dir / "assets")
-                self.backend.apply_refreshed_cursor_scheme(theme, {reg: str(target_dir / name) for reg, name in files.items()}, pixels)
-                self.writeManifest(theme, files, target_dir)
-            return f"{theme}（{pixels}px）"
+        def after_saved(snapshot):
+            def work():
+                files = {
+                    reg_name: str(snapshot.scheme_dir / relative)
+                    for reg_name, relative in snapshot.files.items()
+                }
+                self.backend.apply_refreshed_cursor_scheme(theme, files, pixels)
+                return f"{theme}（{pixels}px）"
 
-        self.runTask("正在应用鼠标方案", work, lambda name: self.showInfo("应用完成", f"已应用：{name}"))
+            self.runTask("正在应用鼠标方案", work, lambda name: self.showInfo("应用完成", f"已应用：{name}"))
+
+        self.queueEditorSave(
+            immediate=True,
+            on_saved=after_saved,
+            on_failed=lambda message: self.showWarn("无法应用", f"方案保存失败，未修改系统鼠标：{message}"),
+        )
 
     def confirmApplyOnce(self) -> bool:
         settings = self.backend.load_settings()
@@ -1718,19 +1650,17 @@ class SchemePage(QWidget):
                 pass
         return ImageFont.load_default()
 
-    def prepareDistributionPackage(
+    def prepareDistributionSnapshot(
         self,
+        snapshot,
         package_dir: Path,
         theme: str,
         pixels: int,
         *,
-        inf_source_subdir: str = "assets",
+        inf_source_subdir: str,
         include_extras: bool = False,
     ) -> tuple[dict[str, str], Path]:
-        if package_dir.exists():
-            shutil.rmtree(package_dir)
-        package_dir.mkdir(parents=True, exist_ok=True)
-        files = self.prepareAssets(package_dir)
+        files = stage_scheme_payload(snapshot, package_dir, include_extras=include_extras)
         inf_path = self.backend.write_cursor_inf(
             package_dir / "install.inf",
             theme,
@@ -1738,8 +1668,6 @@ class SchemePage(QWidget):
             pixels,
             source_subdir=inf_source_subdir,
         )
-        if include_extras and self.extraFiles:
-            self.copyExtraFilesToScheme(package_dir, self.extraFiles)
         return files, inf_path
 
     def exportZipPackage(self):
@@ -1764,22 +1692,30 @@ class SchemePage(QWidget):
         data["output_root"] = str(target.parent.resolve())
         self.backend.save_settings(data)
 
-        def work():
-            package_dir = self.backend.WORK_ROOT / "fluent_zip_package"
-            self.prepareDistributionPackage(
-                package_dir,
-                package_theme,
-                pixels,
-                inf_source_subdir="assets",
-                include_extras=True,
-            )
-            return self.backend.write_zip_from_directory(package_dir, target)
+        def after_saved(snapshot):
+            def work():
+                package_dir = self.backend.WORK_ROOT / f"fluent_zip_package_{snapshot.revision}"
+                self.prepareDistributionSnapshot(
+                    snapshot,
+                    package_dir,
+                    package_theme,
+                    pixels,
+                    inf_source_subdir="assets",
+                    include_extras=True,
+                )
+                return self.backend.write_zip_from_directory(package_dir, target)
 
-        def done(path: Path):
-            self.showInfo("ZIP 导出完成", str(path))
-            self.open_path(path.parent)
+            def done(path: Path):
+                self.showInfo("ZIP 导出完成", str(path))
+                self.open_path(path.parent)
 
-        self.runTask("正在导出 ZIP", work, done)
+            self.runTask("正在导出 ZIP", work, done)
+
+        self.queueEditorSave(
+            immediate=True,
+            on_saved=after_saved,
+            on_failed=lambda message: self.showWarn("无法导出", f"方案保存失败，未生成 ZIP：{message}"),
+        )
 
     def buildInstaller(self):
         error = self.validate()
@@ -1799,66 +1735,76 @@ class SchemePage(QWidget):
         pixels = self.backend.size_level_to_pixels(self.sizeLevel)
         installer_theme = self.backend.sanitize_name(f"{theme}_{pixels}px")
 
-        def work():
-            package_dir = self.backend.WORK_ROOT / "fluent_installer_package"
-            files, inf_path = self.prepareDistributionPackage(
-                package_dir,
-                installer_theme,
-                pixels,
-                inf_source_subdir="",
-            )
-            installer_py = package_dir / "install_cursor_theme.py"
-            installer_py.write_text(
-                self.backend.installer_source(installer_theme, files, pixels, inf_path.name),
-                encoding="utf-8",
-            )
-            exe_name = f"{installer_theme}_鼠标样式安装器"
-            icon_path = self.installerIcon(package_dir)
-            python = self.backend.find_python_with_pyinstaller()
-            command = [
-                python,
-                "-m",
-                "PyInstaller",
-                "--noconsole",
-                "--windowed",
-                "--onefile",
-                "--clean",
-                "--name",
-                exe_name,
-                "--distpath",
-                str(output_dir),
-                "--workpath",
-                str(self.backend.WORK_ROOT / "pyinstaller"),
-                "--specpath",
-                str(self.backend.WORK_ROOT / "spec"),
-                "--add-data",
-                f"{package_dir / 'assets'};assets",
-                "--add-data",
-                f"{inf_path};.",
-            ]
-            if icon_path and icon_path.exists():
-                command.extend(["--icon", str(icon_path)])
-            command.append(str(installer_py))
-            creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-            result = subprocess.run(command, cwd=self.backend.APP_DIR, text=True, capture_output=True, check=False, creationflags=creationflags)
-            if result.returncode != 0:
-                log_path = self.backend.WORK_ROOT / "pyinstaller_error.log"
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                log_path.write_text(result.stdout + "\n" + result.stderr, encoding="utf-8", errors="replace")
-                raise RuntimeError(f"PyInstaller 打包失败，日志：{log_path}")
-            return output_dir / f"{exe_name}.exe"
+        def after_saved(snapshot):
+            def work():
+                package_dir = self.backend.WORK_ROOT / f"fluent_installer_package_{snapshot.revision}"
+                files, inf_path = self.prepareDistributionSnapshot(
+                    snapshot,
+                    package_dir,
+                    installer_theme,
+                    pixels,
+                    inf_source_subdir="",
+                )
+                installer_py = package_dir / "install_cursor_theme.py"
+                installer_py.write_text(
+                    self.backend.installer_source(installer_theme, files, pixels, inf_path.name),
+                    encoding="utf-8",
+                )
+                exe_name = f"{installer_theme}_鼠标样式安装器"
+                arrow = snapshot.files.get("Arrow")
+                icon_source = snapshot.scheme_dir / arrow if arrow else None
+                icon_path = self.installerIcon(package_dir, icon_source)
+                python = self.backend.find_python_with_pyinstaller()
+                command = [
+                    python,
+                    "-m",
+                    "PyInstaller",
+                    "--noconsole",
+                    "--windowed",
+                    "--onefile",
+                    "--clean",
+                    "--name",
+                    exe_name,
+                    "--distpath",
+                    str(output_dir),
+                    "--workpath",
+                    str(self.backend.WORK_ROOT / "pyinstaller"),
+                    "--specpath",
+                    str(self.backend.WORK_ROOT / "spec"),
+                    "--add-data",
+                    f"{package_dir / 'assets'};assets",
+                    "--add-data",
+                    f"{inf_path};.",
+                ]
+                if icon_path and icon_path.exists():
+                    command.extend(["--icon", str(icon_path)])
+                command.append(str(installer_py))
+                creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                result = subprocess.run(command, cwd=self.backend.APP_DIR, text=True, capture_output=True, check=False, creationflags=creationflags)
+                if result.returncode != 0:
+                    log_path = self.backend.WORK_ROOT / "pyinstaller_error.log"
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    log_path.write_text(result.stdout + "\n" + result.stderr, encoding="utf-8", errors="replace")
+                    raise RuntimeError(f"PyInstaller 打包失败，日志：{log_path}")
+                return output_dir / f"{exe_name}.exe"
 
-        def done(path: Path):
-            self.showInfo("生成完成", str(path))
-            self.open_path(path.parent)
+            def done(path: Path):
+                self.showInfo("生成完成", str(path))
+                self.open_path(path.parent)
 
-        self.runTask("正在生成安装包", work, done)
+            self.runTask("正在生成安装包", work, done)
+
+        self.queueEditorSave(
+            immediate=True,
+            on_saved=after_saved,
+            on_failed=lambda message: self.showWarn("无法生成", f"方案保存失败，未生成安装包：{message}"),
+        )
 
     def restoreCursor(self):
         self.runTask("正在恢复鼠标方案", self.backend.restore_cursor_backup, lambda _value: self.showInfo("已恢复", "已恢复应用前鼠标方案"))
 
-    def installerIcon(self, package_dir: Path) -> Path | None:
-        source = self.selected.get("Arrow") or next(iter(self.selected.values()), None)
+    def installerIcon(self, package_dir: Path, source: Path | None = None) -> Path | None:
+        source = source or self.selected.get("Arrow") or next(iter(self.selected.values()), None)
         if not source:
             return None
         try:
@@ -1894,6 +1840,7 @@ class SchemePage(QWidget):
             self.schemeBox.setCurrentText(name)
             self.loadScheme(name)
             self.status.setText(f"已新建：{name}")
+            self.publishLibraryChange("created", name)
         except Exception as exc:
             self.showError("新建失败", exc)
 
@@ -1914,6 +1861,7 @@ class SchemePage(QWidget):
                     self.backend.write_json_atomic(manifest, data)
             self.refreshSchemes()
             self.schemeBox.setCurrentText(new)
+            self.publishLibraryChange("renamed", old, new)
         except Exception as exc:
             self.showError("重命名失败", exc)
 
@@ -1921,9 +1869,17 @@ class SchemePage(QWidget):
         name = self.schemeBox.currentText()
         if not name:
             return
+        key = self.backend.sanitize_name(name)
+        if self.editorSaveController.hasWorkFor(key):
+            self.showWarn("正在保存", "请等待当前方案保存完成后再删除。")
+            return
+        if self.editorSaveController.failedDraft(key) is not None:
+            self.showWarn("存在未保存修改", "请先重试保存或重新载入方案，再执行删除。")
+            return
         try:
             shutil.rmtree(self.backend.SCHEME_LIBRARY / name, ignore_errors=True)
             self.refreshSchemes()
+            self.publishLibraryChange("deleted", name)
             self.showInfo("删除完成", f"已删除：{name}")
         except Exception as exc:
             self.showError("删除失败", exc)

@@ -37,6 +37,7 @@ class SwitchPage(QWidget):
         self.inputCombos: dict[str, ComboBox] = {}
         self.loading = False
         self.pendingApply = False
+        self.libraryDirty = False
         self.saveTimer = QTimer(self)
         self.saveTimer.setSingleShot(True)
         self.saveTimer.timeout.connect(self.save)
@@ -180,8 +181,15 @@ class SwitchPage(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.libraryDirty = False
         self.refreshSchemeBoxes()
         self.applyResponsiveLayout()
+
+    def onLibraryChanged(self, _change) -> None:
+        self.libraryDirty = True
+        if self.isVisible():
+            self.libraryDirty = False
+            self.refreshSchemeBoxes()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

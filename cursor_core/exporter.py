@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import shutil
 import zipfile
 from pathlib import Path
 from typing import Mapping
 
 from .cursors import CURSOR_SCHEME_ORDER
+from .schemes import SchemeSnapshot
 
 
 def _safe_inf_text(value: str) -> str:
@@ -116,3 +118,40 @@ def write_zip_from_directory(source_dir: Path, target_zip: Path) -> Path:
                 continue
             archive.write(path, path.relative_to(source_dir).as_posix())
     return target_zip
+
+
+def stage_scheme_payload(
+    snapshot: SchemeSnapshot,
+    package_dir: Path,
+    *,
+    include_extras: bool = False,
+) -> dict[str, str]:
+    package_dir = Path(package_dir)
+    if package_dir.exists():
+        shutil.rmtree(package_dir)
+    assets_dir = package_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    files: dict[str, str] = {}
+    for reg_name, relative in snapshot.files.items():
+        source = snapshot.scheme_dir / relative
+        if not source.is_file():
+            raise FileNotFoundError(f"方案资源不存在：{source}")
+        target = assets_dir / Path(relative).name
+        shutil.copy2(source, target)
+        files[reg_name] = target.name
+    if include_extras:
+        for relative in snapshot.extras:
+            source = snapshot.scheme_dir / relative
+            if not source.is_file():
+                raise FileNotFoundError(f"方案附加资源不存在：{source}")
+            target = package_dir / "extras" / Path(relative).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        for relative in snapshot.source_files.values():
+            source = snapshot.scheme_dir / relative
+            if not source.is_file():
+                raise FileNotFoundError(f"方案原始素材不存在：{source}")
+            target = package_dir / "sources" / Path(relative).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    return files

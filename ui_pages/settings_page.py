@@ -302,6 +302,18 @@ class SettingsPage(QWidget):
 
     def save(self):
         try:
+            window = self.window()
+            scheme_page = getattr(window, "schemePage", None)
+            if scheme_page is not None and (scheme_page.hasPendingEditorSave() or scheme_page.hasFailedEditorSave()):
+                InfoBar.warning(
+                    title="方案尚未保存",
+                    content="请等待编辑保存完成或处理保存失败后，再切换鼠标文件目录。",
+                    orient=Qt.Horizontal,
+                    position=InfoBarPosition.TOP_RIGHT,
+                    duration=4500,
+                    parent=window,
+                )
+                return
             self.backend.apply_storage_root(Path(self.storage.text()))
             data = self.backend.load_settings()
             data["storage_root"] = str(Path(self.storage.text()).resolve())
@@ -319,6 +331,9 @@ class SettingsPage(QWidget):
                 self.window().applyLanguage()
             if hasattr(self.window(), "syncTrayIconVisibility"):
                 self.window().syncTrayIconVisibility()
+            if scheme_page is not None:
+                scheme_page.refreshSchemes()
+                scheme_page.publishLibraryChange("storage_changed")
             self.refreshStartupStatus()
             InfoBar.success(title="已保存", content="设置已应用", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
         except Exception as exc:

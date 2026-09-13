@@ -4,6 +4,7 @@ import os
 import json
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -38,6 +39,17 @@ except ModuleNotFoundError as exc:
         raise
     DEPENDENCY_SKIP_REASON = f"应用 UI 依赖未安装：{exc.name}"
     cursor_kind_badge = cursor_kind_summary = cursor_kind_summary_text = light_cursor_kind = file_cache_key = None
+
+
+def wait_for_editor_save(page, timeout: float = 5.0) -> None:
+    page.startPendingEditorSave()
+    deadline = time.monotonic() + timeout
+    while page.hasPendingEditorSave() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    QApplication.processEvents()
+    if page.hasPendingEditorSave():
+        raise TimeoutError("编辑器保存队列未在测试时限内完成")
 
 
 class CursorCorePureTests(unittest.TestCase):
@@ -854,6 +866,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 page.loadScheme("Resource Only")
                 self.assertEqual([path.name for path in page.extraFiles], ["arrow.cur"])
                 page.applyFileToRole("Arrow", page.extraFiles[0])
+                wait_for_editor_save(page)
                 _scheme_dir, manifest = backend.scheme_manifest_data("Resource Only")
                 self.assertTrue(manifest["files"]["Arrow"].startswith("assets/"))
                 self.assertTrue(manifest["files"]["Arrow"].endswith(".cur"))
@@ -956,6 +969,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                     mock.patch.object(page, "syncSchemePicker"),
                 ):
                     page.applyFileToRole("Arrow", incoming)
+                    wait_for_editor_save(page)
 
                 self.assertEqual(page.selected["Arrow"].read_bytes(), incoming_bytes, page.status.text())
                 self.assertNotIn("失败", page.status.text(), page.status.text())
@@ -997,11 +1011,13 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                     mock.patch.object(page, "syncSchemePicker"),
                 ):
                     page.applyFileToRole("Arrow", source)
+                    wait_for_editor_save(page)
                     first_snapshot = backend.load_scheme_snapshot("Image Source")
                     first_generated = first_snapshot.files["Arrow"]
                     first_source = first_snapshot.source_files[first_generated]
                     page.sizeLevel = 7
                     page.autoSaveCurrentScheme()
+                    wait_for_editor_save(page)
 
                 second_snapshot = backend.load_scheme_snapshot("Image Source")
                 second_generated = second_snapshot.files["Arrow"]

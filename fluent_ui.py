@@ -28,7 +28,7 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
-from ui_pages.common import DeferredPage
+from ui_pages.common import DeferredPage, SchemeLibraryEvents
 from ui_pages.i18n import apply_widget_language, set_translated_text, tr_text, ui_english_enabled
 from ui_pages.io_helpers import (
     existing_directory,
@@ -77,6 +77,8 @@ class MousePointerFluentWindow(FluentWindow):
         super().__init__()
         self.backend = backend
         self.exiting = False
+        self.forceExitRequested = False
+        self.saveCloseStartedAt = 0.0
         self.start_hidden = start_hidden
         self.trayIcon: QSystemTrayIcon | None = None
         self.commandSocket = None
@@ -112,9 +114,11 @@ class MousePointerFluentWindow(FluentWindow):
         except Exception:
             pass
 
+        self.schemeLibraryEvents = SchemeLibraryEvents(self)
         self.schemePage = SchemePage(
             backend,
             self,
+            library_events=self.schemeLibraryEvents,
             open_path=open_path_no_console,
             open_url=open_url_no_console,
             open_file_name=open_file_name,
@@ -130,6 +134,7 @@ class MousePointerFluentWindow(FluentWindow):
             backend,
             self.schemePage,
             self,
+            library_events=self.schemeLibraryEvents,
             drop_area_cls=DropArea,
             cursor_preview_cls=CursorPreview,
             open_file_names=open_file_names,
@@ -140,6 +145,7 @@ class MousePointerFluentWindow(FluentWindow):
         )
         self.switchPage = DeferredPage(self.buildSwitchPage, self)
         self.settingsPage = DeferredPage(self.buildSettingsPage, self)
+        self.schemeLibraryEvents.changed.connect(self.onSchemeLibraryChanged)
 
         self.schemePage.setObjectName("schemePage")
         self.resourcePage.setObjectName("resourcePage")
@@ -442,10 +448,8 @@ class MousePointerFluentWindow(FluentWindow):
         self.hide()
 
     def exitFromTray(self):
-        self.exiting = True
-        if self.trayIcon:
-            self.trayIcon.hide()
-        QApplication.quit()
+        self.forceExitRequested = True
+        self.close()
 
     def checkScheduledSwitch(self):
         try:
@@ -501,6 +505,11 @@ class MousePointerFluentWindow(FluentWindow):
         self.scheduleStateCache.load(force=True)
         self.checkScheduledSwitch()
 
+    def onSchemeLibraryChanged(self, change) -> None:
+        page = self.switchPage.content
+        if page is not None:
+            page.onLibraryChanged(change)
+
     def closeEvent(self, event):
         if self.exiting:
             event.accept()
@@ -509,7 +518,7 @@ class MousePointerFluentWindow(FluentWindow):
             schedule_items, week_items = self.scheduleStateCache.load(force=True)
             has_automation = bool(schedule_items or week_items)
             close_to_tray = self.backend.close_to_tray_enabled()
-            mode = close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
+            mode = "exit" if getattr(self, "forceExitRequested", False) is True else close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
             if mode == "tray":
                 self.createTrayIcon()
                 self.hide()
@@ -523,7 +532,49 @@ class MousePointerFluentWindow(FluentWindow):
                     )
                 event.ignore()
                 return
-            elif mode == "background":
+            if self.schemePage.hasPendingEditorSave():
+                self.schemePage.startPendingEditorSave()
+                self.schemePage.status.setText("正在完成最后一次保存...")
+                if not self.saveCloseStartedAt:
+                    self.saveCloseStartedAt = time.monotonic()
+                elif time.monotonic() - self.saveCloseStartedAt >= 5.0:
+                    message = QMessageBox(self)
+                    message.setIcon(QMessageBox.Warning)
+                    message.setWindowTitle("仍在保存方案")
+                    message.setText("方案保存已超过 5 秒，程序尚未退出。")
+                    message.setInformativeText("可以继续等待，或取消本次退出返回程序检查状态。")
+                    message.setStandardButtons(QMessageBox.Retry | QMessageBox.Cancel)
+                    if message.exec() == QMessageBox.Cancel:
+                        self.forceExitRequested = False
+                        self.saveCloseStartedAt = 0.0
+                        self.show()
+                        event.ignore()
+                        return
+                    self.saveCloseStartedAt = time.monotonic()
+                event.ignore()
+                QTimer.singleShot(50, self.close)
+                return
+            if self.schemePage.hasFailedEditorSave():
+                message = QMessageBox(self)
+                message.setIcon(QMessageBox.Critical)
+                message.setWindowTitle("方案修改尚未保存")
+                message.setText("至少一个方案保存失败，直接退出会丢失这些未落盘修改。")
+                message.setInformativeText("选择“重试”再次保存；选择“取消”返回程序；只有明确选择“放弃”才退出。")
+                message.setStandardButtons(QMessageBox.Retry | QMessageBox.Cancel | QMessageBox.Discard)
+                choice = message.exec()
+                if choice == QMessageBox.Retry:
+                    self.schemePage.retryFailedEditorSaves()
+                    self.saveCloseStartedAt = time.monotonic()
+                    event.ignore()
+                    QTimer.singleShot(50, self.close)
+                    return
+                if choice != QMessageBox.Discard:
+                    self.forceExitRequested = False
+                    self.saveCloseStartedAt = 0.0
+                    self.show()
+                    event.ignore()
+                    return
+            if mode == "background":
                 self.backend.start_background_process()
             if self.trayIcon:
                 self.trayIcon.hide()

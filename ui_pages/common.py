@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QSpinBox, QVBoxLayout, QWidget
@@ -45,6 +46,19 @@ class TaskSignal(QObject):
     finished = Signal(object)
     failed = Signal(str)
     progress = Signal(str, int, int)
+
+
+@dataclass(frozen=True)
+class SchemeLibraryChange:
+    action: str
+    names: tuple[str, ...]
+
+
+class SchemeLibraryEvents(QObject):
+    changed = Signal(object)
+
+    def publish(self, action: str, *names: str) -> None:
+        self.changed.emit(SchemeLibraryChange(action, tuple(name for name in names if name)))
 
 
 class DeferredPage(QWidget):
