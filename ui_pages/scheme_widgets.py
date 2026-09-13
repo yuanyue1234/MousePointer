@@ -27,7 +27,16 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, CardWidget, PrimaryPushButton, PushButton, StrongBodyLabel, SubtitleLabel
+from qfluentwidgets import (
+    CaptionLabel,
+    CardWidget,
+    FluentIcon as FIF,
+    PrimaryPushButton,
+    PushButton,
+    StrongBodyLabel,
+    SubtitleLabel,
+    ToolButton,
+)
 
 from cursor_core.cursors import (
     cursor_kind as core_cursor_kind,
@@ -558,20 +567,25 @@ class CursorPreviewWindow(QDialog):
 
 class CursorRow(QWidget):
     hovered = Signal(str)
+    selected = Signal(str)
     picked = Signal(str)
     dropped = Signal(str, object)
     previewClicked = Signal(str)
     removeRequested = Signal(str)
+    navigationRequested = Signal(str, int)
 
     def __init__(self, backend, role, index: int = 0, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.role = role
         self.path: Path | None = None
+        self._selected = False
         self.setAcceptDrops(True)
-        self.setMinimumHeight(84)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(f"鼠标角色：{role.label}")
+        self.setMinimumHeight(92)
         self.setObjectName("cursorRow")
-        self.setStyleSheet("#cursorRow { background: #ffffff; border: none; border-radius: 8px; } #cursorRow:hover { background: #f4fbff; }")
+        self.applySelectionStyle()
 
         layout = QGridLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -588,34 +602,25 @@ class CursorRow(QWidget):
         preview_layout.setSpacing(0)
         self.preview = CursorPreview(66)
         self.preview.setStyleSheet("border-radius: 8px; background: #ffffff;")
-        self.preview.mousePressEvent = lambda _event: self.previewClicked.emit(self.role.reg_name)
-        self.previewFrame.mousePressEvent = lambda _event: self.previewClicked.emit(self.role.reg_name)
-        self.removeButton = QPushButton("×")
-        self.removeButton.setFixedSize(22, 22)
-        self.removeButton.setCursor(Qt.PointingHandCursor)
-        self.removeButton.setToolTip("移回替换资源池")
-        self.removeButton.setStyleSheet(
-            "QPushButton { background: #ef4444; color: white; border: 2px solid white; border-radius: 11px; "
-            "font-weight: 700; } QPushButton:hover { background: #dc2626; }"
-        )
-        self.removeButton.hide()
-        self.removeButton.clicked.connect(lambda _checked=False: self.removeRequested.emit(self.role.reg_name))
+        self.preview.mousePressEvent = self.selectFromMouse
+        self.previewFrame.mousePressEvent = self.selectFromMouse
         preview_layout.addWidget(self.preview, 0, 0)
-        preview_layout.addWidget(self.removeButton, 0, 0, Qt.AlignTop | Qt.AlignRight)
         self.name = StrongBodyLabel(role.label)
+        self.name.setWordWrap(True)
         self.kindChip = QLabel()
         style_kind_chip(self.kindChip, "")
         self.tip = CaptionLabel(role.tip)
         self.tip.setTextColor("#64748b", "#94a3b8")
+        self.tip.hide()
 
         text_box = QWidget()
         text_box.setObjectName("roleText")
         text_box.setCursor(Qt.PointingHandCursor)
-        text_box.mousePressEvent = lambda _event: self.picked.emit(self.role.reg_name)
-        text_box.setStyleSheet("#roleText { background: #f8fbff; border-radius: 8px; } #roleText:hover { background: #eef7ff; }")
+        text_box.mousePressEvent = self.selectFromMouse
+        text_box.setStyleSheet("#roleText { background: transparent; border-radius: 8px; }")
         text_layout = QVBoxLayout(text_box)
-        text_layout.setContentsMargins(10, 8, 10, 8)
-        text_layout.setSpacing(2)
+        text_layout.setContentsMargins(8, 4, 4, 4)
+        text_layout.setSpacing(5)
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
@@ -625,13 +630,40 @@ class CursorRow(QWidget):
         text_layout.addLayout(title_row)
         text_layout.addWidget(self.tip)
 
+        tools = QHBoxLayout()
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(6)
+        self.fileButton = ToolButton()
+        self.fileButton.setIcon(FIF.FOLDER_ADD)
+        self.fileButton.setFixedSize(32, 32)
+        self.fileButton.setToolTip("选择鼠标指针文件")
+        self.fileButton.setAccessibleName(f"为{role.label}选择文件")
+        self.hotspotButton = ToolButton()
+        self.hotspotButton.setIcon(FIF.PIN)
+        self.hotspotButton.setFixedSize(32, 32)
+        self.hotspotButton.setToolTip("设置鼠标焦点")
+        self.hotspotButton.setAccessibleName(f"设置{role.label}焦点")
+        self.removeButton = ToolButton()
+        self.removeButton.setIcon(FIF.REMOVE_FROM)
+        self.removeButton.setFixedSize(32, 32)
+        self.removeButton.setToolTip("移回替换资源池")
+        self.removeButton.setAccessibleName(f"将{role.label}移回替换资源池")
+        self.hotspotButton.setEnabled(False)
+        self.removeButton.setEnabled(False)
+        self.fileButton.clicked.connect(lambda _checked=False: self.picked.emit(self.role.reg_name))
+        self.hotspotButton.clicked.connect(lambda _checked=False: self.previewClicked.emit(self.role.reg_name))
+        self.removeButton.clicked.connect(lambda _checked=False: self.removeRequested.emit(self.role.reg_name))
+        tools.addWidget(self.fileButton)
+        tools.addWidget(self.hotspotButton)
+        tools.addWidget(self.removeButton)
+        tools.addStretch(1)
+        text_layout.addLayout(tools)
+
         layout.addWidget(self.previewFrame, 0, 0, 2, 1)
         layout.addWidget(text_box, 0, 1, 2, 1)
 
     def enterEvent(self, event) -> None:
-        self.hovered.emit(self.role.reg_name)
         self.setPreviewHover(True)
-        self.wobblePreview()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -639,27 +671,56 @@ class CursorRow(QWidget):
         super().leaveEvent(event)
 
     def setPreviewHover(self, active: bool) -> None:
-        if active and self.path:
-            self.removeButton.show()
-        else:
-            self.removeButton.hide()
-        border = "#2563eb" if active else "transparent"
+        border = "#2563eb" if active or self._selected else "transparent"
         background = "#f8fbff" if active else "#ffffff"
         self.previewFrame.setStyleSheet(
-            f"#previewFrame {{ border: 1px dashed {border}; border-radius: 10px; background: {background}; }}"
+            f"#previewFrame {{ border: 1px solid {border}; border-radius: 10px; background: {background}; }}"
         )
 
-    def wobblePreview(self) -> None:
-        start = self.previewFrame.pos()
-        self.previewFrame.move(start.x() + 2, start.y())
-        QTimer.singleShot(70, lambda: self.previewFrame.move(start.x() - 2, start.y()))
-        QTimer.singleShot(140, lambda: self.previewFrame.move(start))
+    def applySelectionStyle(self) -> None:
+        border = "#2563eb" if self._selected else "transparent"
+        background = "#f4f9ff" if self._selected else "#ffffff"
+        self.setStyleSheet(
+            f"#cursorRow {{ background: {background}; border: 1px solid {border}; border-radius: 8px; }} "
+            "#cursorRow:hover { background: #f4fbff; } "
+            "#cursorRow:focus { border: 2px solid #60a5fa; }"
+        )
+
+    def setSelected(self, selected: bool) -> None:
+        self._selected = bool(selected)
+        self.applySelectionStyle()
+        self.setPreviewHover(False)
+
+    def selectFromMouse(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            self.selected.emit(self.role.reg_name)
+            event.accept()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            self.selected.emit(self.role.reg_name)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in {Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space}:
+            self.selected.emit(self.role.reg_name)
+            event.accept()
+            return
+        if event.key() in {Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down}:
+            self.navigationRequested.emit(self.role.reg_name, int(event.key()))
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def setPath(self, path: Path | None) -> None:
         self.path = path
         self.setToolTip(str(path) if path else "")
         self.preview.setPath(self.backend, path, role=self.role)
         style_kind_chip(self.kindChip, cursor_kind_badge(path))
+        self.hotspotButton.setEnabled(bool(path))
+        self.removeButton.setEnabled(bool(path))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():

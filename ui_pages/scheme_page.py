@@ -13,7 +13,6 @@ from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QBoxLayout,
     QDialog,
     QGridLayout,
     QHBoxLayout,
@@ -35,6 +34,7 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     ScrollArea,
+    SegmentedWidget,
     StrongBodyLabel,
     SubtitleLabel,
     SwitchButton,
@@ -142,6 +142,12 @@ class SchemePage(QWidget):
         self.splitterSaveTimer = QTimer(self)
         self.splitterSaveTimer.setSingleShot(True)
         self.splitterSaveTimer.timeout.connect(self.persistPreviewWidth)
+        self.poolSplitterSaveTimer = QTimer(self)
+        self.poolSplitterSaveTimer.setSingleShot(True)
+        self.poolSplitterSaveTimer.timeout.connect(self.persistReplacementHeight)
+        self.replacementExpanded = False
+        self._compactMode = False
+        self._wideSplitterSizes = [760, 430]
         self.editorSaveController = EditorSaveController(
             lambda request: persist_editor_save(request, self.backend.ROLE_BY_REG, self.backend.convert_to_cursor),
             self,
@@ -150,19 +156,19 @@ class SchemePage(QWidget):
         self.editorSaveController.saved.connect(self.finishEditorSave)
         self.editorSaveController.failed.connect(self.failEditorSave)
 
-        root = QBoxLayout(QBoxLayout.LeftToRight, self)
+        root = QVBoxLayout(self)
         self.rootLayout = root
         root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(0)
+        root.setSpacing(10)
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(10)
         self.splitter.setStyleSheet("QSplitter::handle { background: transparent; } QSplitter::handle:hover { background: #dbeafe; border-radius: 4px; }")
-        root.addWidget(self.splitter)
+        root.addWidget(self.splitter, 1)
 
         left = QWidget()
         self.leftPane = left
-        left.setMinimumWidth(400)
+        left.setMinimumWidth(340)
         left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -272,23 +278,22 @@ class SchemePage(QWidget):
         self.rowLayout.setVerticalSpacing(10)
         for role in self.backend.CURSOR_ROLES:
             row = CursorRow(backend, role, len(self.rows))
-            row.hovered.connect(self.updateLargePreview)
+            row.selected.connect(self.selectRole)
             row.picked.connect(self.pickFileForRole)
             row.dropped.connect(self.applyFileToRole)
             row.previewClicked.connect(self.editHotspotForRole)
             row.removeRequested.connect(self.unassignRoleToPool)
+            row.navigationRequested.connect(self.navigateRole)
             self.rows[role.reg_name] = row
             index = len(self.rows) - 1
             self.rowLayout.addWidget(row, index // 2, index % 2)
         self.rowLayout.setColumnStretch(0, 1)
         self.rowLayout.setColumnStretch(1, 1)
         self.scroll.setWidget(self.rowWidget)
-        left_layout.addWidget(self.scroll, 1)
 
         self.extraBox = ReplacementDropArea()
         self.extraBox.setObjectName("extraBox")
-        self.extraBox.setMinimumHeight(150)
-        self.extraBox.setMaximumHeight(220)
+        self.extraBox.setMinimumHeight(112)
         self.extraBox.setStyleSheet("#extraBox { background: rgba(255, 255, 255, 0.82); border: none; border-radius: 8px; }")
         self.extraBox.dropped.connect(self.handleExtraDropped)
         extra_layout = QVBoxLayout(self.extraBox)
@@ -304,10 +309,16 @@ class SchemePage(QWidget):
         self.extraClearButton.setIcon(FIF.DELETE)
         self.extraClearButton.setToolTip("清空替换资源")
         self.extraClearButton.setFixedSize(38, 38)
+        self.extraExpandButton = ToolButton()
+        self.extraExpandButton.setIcon(FIF.FULL_SCREEN)
+        self.extraExpandButton.setToolTip("展开替换区")
+        self.extraExpandButton.setAccessibleName("展开替换鼠标指针区域")
+        self.extraExpandButton.setFixedSize(38, 38)
         extra_header.addWidget(self.extraTitle)
         extra_header.addStretch(1)
         extra_header.addWidget(self.extraAddButton)
         extra_header.addWidget(self.extraClearButton)
+        extra_header.addWidget(self.extraExpandButton)
         extra_layout.addLayout(extra_header)
         self.extraScroll = ScrollArea()
         self.extraScroll.setWidgetResizable(True)
@@ -321,7 +332,19 @@ class SchemePage(QWidget):
         self.extraGrid.setVerticalSpacing(8)
         self.extraScroll.setWidget(self.extraWidget)
         extra_layout.addWidget(self.extraScroll, 1)
-        left_layout.addWidget(self.extraBox)
+
+        self.leftWorkSplitter = QSplitter(Qt.Vertical)
+        self.leftWorkSplitter.setChildrenCollapsible(False)
+        self.leftWorkSplitter.setHandleWidth(10)
+        self.leftWorkSplitter.setStyleSheet(
+            "QSplitter::handle { background: transparent; } "
+            "QSplitter::handle:hover { background: #dbeafe; border-radius: 4px; }"
+        )
+        self.leftWorkSplitter.addWidget(self.scroll)
+        self.leftWorkSplitter.addWidget(self.extraBox)
+        self.leftWorkSplitter.setStretchFactor(0, 1)
+        self.leftWorkSplitter.setStretchFactor(1, 0)
+        left_layout.addWidget(self.leftWorkSplitter, 1)
 
         right = CardWidget()
         self.rightPane = right
@@ -390,15 +413,10 @@ class SchemePage(QWidget):
         self.previewFile.hide()
         right_layout.addWidget(self.previewName)
 
-        action_row = QHBoxLayout()
-        action_row.setSpacing(8)
         self.applyButton = PrimaryPushButton("应用当前方案")
         self.applyButton.setIcon(FIF.ACCEPT)
         self.restoreButton = PushButton("恢复")
         self.restoreButton.setIcon(FIF.RETURN)
-        action_row.addWidget(self.applyButton, 1)
-        action_row.addWidget(self.restoreButton)
-        right_layout.addLayout(action_row)
 
         right_layout.addWidget(StrongBodyLabel("导出工具"))
         export_description = BodyLabel("ZIP 包含 INF 和全部指针；安装包用于一键安装；预览图用于分享展示。")
@@ -420,7 +438,6 @@ class SchemePage(QWidget):
 
         self.status = BodyLabel("")
         self.status.setWordWrap(True)
-        right_layout.addWidget(self.status)
         self.taskProgress = QProgressBar()
         self.taskProgress.setTextVisible(True)
         self.taskProgress.setVisible(False)
@@ -429,11 +446,9 @@ class SchemePage(QWidget):
             "border-radius: 6px; height: 18px; text-align: center; } "
             "QProgressBar::chunk { background: #4f8cff; border-radius: 5px; }"
         )
-        right_layout.addWidget(self.taskProgress)
         self.cancelTaskButton = PushButton("取消")
         self.cancelTaskButton.setIcon(FIF.CLOSE)
         self.cancelTaskButton.setVisible(False)
-        right_layout.addWidget(self.cancelTaskButton)
         self.currentSchemeStatus = CaptionLabel("")
         self.currentSchemeStatus.hide()
         self.nextSwitchStatus = CaptionLabel("")
@@ -447,8 +462,35 @@ class SchemePage(QWidget):
             preview_width = max(400, min(640, int(self.backend.load_settings().get("scheme_preview_width", "430"))))
         except (TypeError, ValueError):
             preview_width = 430
-        self.splitter.setSizes([760, preview_width])
+        self._wideSplitterSizes = [760, preview_width]
+        self.splitter.setSizes(self._wideSplitterSizes)
         self.splitter.splitterMoved.connect(self.savePreviewWidth)
+
+        self.compactContainer = QWidget()
+        compact_layout = QVBoxLayout(self.compactContainer)
+        compact_layout.setContentsMargins(0, 0, 0, 0)
+        self.compactTabs = SegmentedWidget()
+        self.compactTabs.addItem("editor", "编辑", lambda: self.showCompactPane("editor"), FIF.EDIT)
+        self.compactTabs.addItem("preview", "预览", lambda: self.showCompactPane("preview"), FIF.VIEW)
+        self.compactTabs.setCurrentItem("editor")
+        compact_layout.addWidget(self.compactTabs, 0, Qt.AlignHCenter)
+        self.compactContainer.hide()
+        root.insertWidget(0, self.compactContainer)
+
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(0, 0, 0, 0)
+        footer_layout.setSpacing(6)
+        footer_layout.addWidget(self.taskProgress)
+        footer_actions = QHBoxLayout()
+        footer_actions.setSpacing(8)
+        footer_actions.addWidget(self.status, 1)
+        footer_actions.addWidget(self.cancelTaskButton)
+        self.applyButton.setMinimumWidth(180)
+        footer_actions.addWidget(self.applyButton)
+        footer_actions.addWidget(self.restoreButton)
+        footer_layout.addLayout(footer_actions)
+        root.addWidget(footer)
 
         self.importButton.clicked.connect(self.importPackage)
         self.importFolderButton.clicked.connect(self.importFolder)
@@ -467,6 +509,8 @@ class SchemePage(QWidget):
         self.sizeSettingsButton.clicked.connect(self.openPointerSettings)
         self.extraAddButton.clicked.connect(self.importExtraResources)
         self.extraClearButton.clicked.connect(self.clearExtraResources)
+        self.extraExpandButton.clicked.connect(self.toggleReplacementExpanded)
+        self.leftWorkSplitter.splitterMoved.connect(self.onReplacementSplitterMoved)
         self.sizeMinusButton.clicked.connect(lambda: self.changeSizeLevel(-1))
         self.sizePlusButton.clicked.connect(lambda: self.changeSizeLevel(1))
         self.liveSizeSwitch.checkedChanged.connect(self.onLiveSizeChanged)
@@ -474,18 +518,55 @@ class SchemePage(QWidget):
         self.schemeBox.addItem("正在加载方案...")
         self.updateRuntimeInfo()
         self.updateFirstRunState()
+        self.selectRole("Arrow")
+        QTimer.singleShot(0, self.restoreReplacementHeight)
 
     def applyResponsiveLayout(self) -> None:
         if not hasattr(self, "rightPane") or not hasattr(self, "rowLayout"):
             return
-        if self.rootLayout.direction() != QBoxLayout.LeftToRight:
-            self.rootLayout.setDirection(QBoxLayout.LeftToRight)
+        self.setCompactMode(self.width() < 820)
         self.reflowRoleRows()
         if hasattr(self, "extraScroll"):
             columns = self.extraColumnCount()
             if getattr(self, "_extraColumns", None) != columns:
                 self._extraColumns = columns
                 self.updateExtraBox()
+
+    def setCompactMode(self, compact: bool) -> None:
+        compact = bool(compact)
+        if compact == self._compactMode:
+            return
+        if compact:
+            if self.splitter.count() == 2:
+                self._wideSplitterSizes = self.splitter.sizes()
+            self.leftPane.setMinimumWidth(0)
+            self.rightPane.setMinimumWidth(0)
+            self.rightPane.setMaximumWidth(16777215)
+            self.compactTabs.setCurrentItem("editor")
+            self.compactContainer.show()
+            self._compactMode = True
+            self.showCompactPane("editor")
+        else:
+            self._compactMode = False
+            self.leftPane.show()
+            self.rightPane.show()
+            self.leftPane.setMinimumWidth(340)
+            self.rightPane.setMinimumWidth(400)
+            self.rightPane.setMaximumWidth(640)
+            self.splitter.setStretchFactor(0, 1)
+            self.splitter.setStretchFactor(1, 0)
+            self.compactContainer.hide()
+            sizes = list(self._wideSplitterSizes) if sum(self._wideSplitterSizes) > 0 else [760, 430]
+            self.splitter.setSizes(sizes)
+            QTimer.singleShot(0, lambda restored=sizes: self.splitter.setSizes(restored))
+        QTimer.singleShot(0, self.restoreReplacementHeight)
+
+    def showCompactPane(self, route_key: str) -> None:
+        if not self._compactMode:
+            return
+        show_preview = route_key == "preview"
+        self.leftPane.setVisible(not show_preview)
+        self.rightPane.setVisible(show_preview)
 
     def roleColumnCount(self) -> int:
         width = self.scroll.viewport().width() if hasattr(self.scroll, "viewport") else self.width()
@@ -506,6 +587,99 @@ class SchemePage(QWidget):
     def extraColumnCount(self) -> int:
         width = self.extraScroll.viewport().width() if hasattr(self.extraScroll, "viewport") else self.width()
         return max(2, min(8, width // 78))
+
+    def selectRole(self, reg_name: str) -> None:
+        if reg_name not in self.rows:
+            return
+        self.current_preview = reg_name
+        for role_name, row in self.rows.items():
+            row.setSelected(role_name == reg_name)
+        self.updateLargePreview(reg_name)
+
+    def navigateRole(self, reg_name: str, key: int) -> None:
+        role_names = [role.reg_name for role in self.backend.CURSOR_ROLES]
+        try:
+            index = role_names.index(reg_name)
+        except ValueError:
+            return
+        columns = self.roleColumnCount()
+        offsets = {
+            int(Qt.Key_Left): -1,
+            int(Qt.Key_Right): 1,
+            int(Qt.Key_Up): -columns,
+            int(Qt.Key_Down): columns,
+        }
+        target = max(0, min(len(role_names) - 1, index + offsets.get(int(key), 0)))
+        target_name = role_names[target]
+        self.selectRole(target_name)
+        self.rows[target_name].setFocus(Qt.TabFocusReason)
+        self.scroll.ensureWidgetVisible(self.rows[target_name], 12, 12)
+
+    def replacementHeightLimit(self) -> tuple[int, int]:
+        available = max(0, self.leftWorkSplitter.height() - self.leftWorkSplitter.handleWidth())
+        maximum = max(112, available - 220)
+        return available, maximum
+
+    def setReplacementExpanded(self, expanded: bool) -> None:
+        available, maximum = self.replacementHeightLimit()
+        if available <= 0:
+            return
+        settings = self.backend.load_settings()
+        if expanded:
+            target = min(maximum, max(232, min(420, int(available * 0.45))))
+        else:
+            try:
+                stored = int(settings.get("scheme_replacement_height", "240"))
+            except (TypeError, ValueError):
+                stored = 240
+            target = min(maximum, max(112, stored))
+        self.replacementExpanded = bool(expanded)
+        self._adjustingPoolSplitter = True
+        self.leftWorkSplitter.setSizes([max(0, available - target), target])
+        self._adjustingPoolSplitter = False
+        self.updateReplacementExpandButton()
+
+    def toggleReplacementExpanded(self) -> None:
+        self.setReplacementExpanded(not self.replacementExpanded)
+        self.persistReplacementHeight()
+
+    def restoreReplacementHeight(self) -> None:
+        if not hasattr(self, "leftWorkSplitter"):
+            return
+        expanded = self.backend.load_settings().get("scheme_replacement_expanded", "false").lower() in {
+            "1", "true", "yes", "on"
+        }
+        self.setReplacementExpanded(expanded)
+
+    def onReplacementSplitterMoved(self, *_args) -> None:
+        if getattr(self, "_adjustingPoolSplitter", False):
+            return
+        sizes = self.leftWorkSplitter.sizes()
+        if len(sizes) != 2:
+            return
+        self.replacementExpanded = sizes[1] >= 300
+        self.updateReplacementExpandButton()
+        self.poolSplitterSaveTimer.start(250)
+
+    def persistReplacementHeight(self) -> None:
+        sizes = self.leftWorkSplitter.sizes()
+        if len(sizes) != 2:
+            return
+        if not self.replacementExpanded:
+            self.backend.update_setting("scheme_replacement_height", str(max(112, sizes[1])))
+        self.backend.update_setting(
+            "scheme_replacement_expanded", "true" if self.replacementExpanded else "false"
+        )
+
+    def updateReplacementExpandButton(self) -> None:
+        if self.replacementExpanded:
+            self.extraExpandButton.setIcon(FIF.BACK_TO_WINDOW)
+            self.extraExpandButton.setToolTip("还原替换区")
+            self.extraExpandButton.setAccessibleName("还原替换鼠标指针区域")
+        else:
+            self.extraExpandButton.setIcon(FIF.FULL_SCREEN)
+            self.extraExpandButton.setToolTip("展开替换区")
+            self.extraExpandButton.setAccessibleName("展开替换鼠标指针区域")
 
     def openPointerSettings(self):
         try:
@@ -810,6 +984,7 @@ class SchemePage(QWidget):
         has_scheme = bool(self.schemeNames(include_resource_only=True))
         has_selection = bool(self.selected)
         self.emptyGuide.setVisible(not has_scheme or not has_selection)
+        self.dropArea.setVisible(not has_selection)
         build_reason = self.buildDisabledReason()
         self.buildButton.setEnabled(not build_reason)
         self.exportZipButton.setEnabled(not build_reason)
@@ -831,10 +1006,9 @@ class SchemePage(QWidget):
                 widget.deleteLater()
 
     def updateExtraBox(self) -> None:
-        name = self.schemeBox.currentText().strip()
-        title = f"替换鼠标指针[{name}]" if name else "替换鼠标指针"
-        if self.ui_english_enabled(self.backend):
-            title = f"{self.tr_text('替换鼠标指针', True)}[{name}]" if name else self.tr_text("替换鼠标指针", True)
+        title = self.tr_text("替换鼠标指针", self.ui_english_enabled(self.backend))
+        if self.extraFiles:
+            title = f"{title}  {len(self.extraFiles)}"
         self.extraTitle.setText(title)
         self.clearGrid(self.extraGrid)
         if not self.extraFiles:
@@ -1115,7 +1289,8 @@ class SchemePage(QWidget):
             self.resourceSources[incoming_key] = path
         self.rows[reg_name].setPath(path)
         self.updateExtraBox()
-        self.updateLargePreview(reg_name)
+        if self.current_preview == reg_name:
+            self.updateLargePreview(reg_name)
         self.status.setText(f"已替换：{role.label}")
         if auto_save:
             self.autoSaveCurrentScheme()
@@ -1132,7 +1307,8 @@ class SchemePage(QWidget):
         if reg_name in self.rows:
             self.rows[reg_name].setPath(None)
         self.updateExtraBox()
-        self.updateLargePreview(reg_name)
+        if self.current_preview == reg_name:
+            self.updateLargePreview(reg_name)
         label = role.label if role else reg_name
         self.status.setText(f"已移回替换资源池：{label}")
         self.autoSaveCurrentScheme()
@@ -1160,6 +1336,8 @@ class SchemePage(QWidget):
         if dialog.exec() == QDialog.Accepted:
             self.hotspots[reg_name] = dialog.ratio
             self.status.setText(f"已设置焦点：{role.label}")
+            if self.current_preview == reg_name:
+                self.updateLargePreview(reg_name)
             self.autoSaveCurrentScheme()
 
     def updateLargePreview(self, reg_name: str):

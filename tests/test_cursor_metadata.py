@@ -361,6 +361,104 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_scheme_role_preview_changes_only_after_explicit_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                with mock.patch.object(page, "updateLargePreview") as update_preview:
+                    page.rows["Help"].hovered.emit("Help")
+                    update_preview.assert_not_called()
+
+                    page.rows["Help"].selected.emit("Help")
+                    update_preview.assert_called_once_with("Help")
+
+                self.assertEqual(page.current_preview, "Help")
+                self.assertTrue(page.rows["Help"]._selected)
+                self.assertFalse(page.rows["Arrow"]._selected)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_compact_tabs_keep_selected_role_across_layout_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                page.resize(1200, 800)
+                page.show()
+                app.processEvents()
+                self.assertFalse(page._compactMode)
+
+                page.resize(800, 600)
+                app.processEvents()
+                app.processEvents()
+                self.assertTrue(page._compactMode)
+                self.assertTrue(page.leftPane.isVisible())
+                self.assertFalse(page.rightPane.isVisible())
+
+                page.selectRole("Help")
+                page.compactTabs.items["preview"].click()
+                app.processEvents()
+                self.assertFalse(page.leftPane.isVisible())
+                self.assertTrue(page.rightPane.isVisible())
+                self.assertEqual(page.current_preview, "Help")
+
+                page.rows["Arrow"].hovered.emit("Arrow")
+                self.assertEqual(page.current_preview, "Help")
+                page.resize(1200, 800)
+                app.processEvents()
+                app.processEvents()
+                self.assertFalse(page._compactMode)
+                self.assertTrue(page.leftPane.isVisible())
+                self.assertTrue(page.rightPane.isVisible())
+                self.assertGreater(page.splitter.sizes()[0], 0)
+                self.assertGreater(page.splitter.sizes()[1], 0)
+                self.assertTrue(page.rows["Help"]._selected)
+            finally:
+                page.previewController.close()
+                page.hide()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_replacement_pool_expands_and_uses_count_only_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                page.emptyGuide.hide()
+                page.dropArea.hide()
+                page.resize(1200, 800)
+                page.show()
+                app.processEvents()
+                page.setReplacementExpanded(False)
+                normal_height = page.leftWorkSplitter.sizes()[1]
+                page.setReplacementExpanded(True)
+                expanded_height = page.leftWorkSplitter.sizes()[1]
+                self.assertGreater(expanded_height, normal_height)
+                self.assertEqual(page.extraExpandButton.toolTip(), "还原替换区")
+
+                first = Path(tmp) / "one.cur"
+                second = Path(tmp) / "two.cur"
+                backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), first, backend.ROLE_BY_REG["Arrow"], 16)
+                backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), second, backend.ROLE_BY_REG["Help"], 16)
+                page.extraFiles = [first, second]
+                page.currentSchemeName.setText("这是一个很长但不应出现在替换区标题里的方案名称")
+                page.updateExtraBox()
+                self.assertEqual(page.extraTitle.text(), "替换鼠标指针  2")
+            finally:
+                page.previewController.close()
+                page.hide()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
     def test_installed_release_uses_installer_asset_and_exposes_release_notes(self) -> None:
         release = {
             "tag_name": "v2.7.0",
