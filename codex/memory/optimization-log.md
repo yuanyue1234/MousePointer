@@ -737,3 +737,29 @@
 
 - Plan commit: `be6de1c` (`docs: plan v2.7 editor stability work`).
 - T1 code commit: `85925f8` (`fix: preserve displaced cursors across replacement paths`).
+
+## 2026-09-13 - v2.7 T2 Revisioned Scheme Storage
+
+### Completed
+
+- Added `cursor_core/schemes.py` as the strict persistence boundary for scheme snapshots, manifest validation, safe scheme paths, cross-process locking and optimistic revision conflicts.
+- Replaced shared temporary JSON names with unique same-directory files, flush/fsync and atomic `os.replace`; malformed manifests are now surfaced instead of silently treated as empty dictionaries.
+- Changed scheme commits to copy assets, extras and original sources by content hash, then replace the manifest last. Unknown top-level fields and their insertion order survive a save.
+- Persisted new empty schemes immediately, retained image source associations for later size regeneration, and routed ordinary saves and imports through the revisioned core API.
+- Kept the existing APPDATA root and manifest fields compatible. All 12 actual schemes load strictly without migration; their missing revision fields are interpreted as revision 0.
+
+### Validation
+
+- Full compileall passed for application, core, UI pages and tests.
+- Full unittest discovery passed: 61 tests in approximately 5.5 seconds.
+- Added coverage for content-addressed storage, empty schemes, unknown-field preservation, source associations, malformed JSON refusal, stale revision conflicts and path traversal.
+- Read-only real-library check: 12 schemes loaded, 0 errors, revisions `[0]`. No user resource was modified.
+
+### Pending
+
+- T3 immutable editor save snapshots, debounced serial worker and cross-page scheme-change events.
+- T4-T9 native hotspot/preview, performance, layout, installed snapshots, theme package registration and release acceptance.
+
+### Git
+
+- T2 code commit: `82ca31a` (`refactor: add revisioned scheme storage`).

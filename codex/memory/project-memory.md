@@ -1,12 +1,12 @@
 # Project Memory
 
-## Planned Next Work (Not Implemented)
+## v2.7 Direction And Constraints
 
 - On 2026-09-12 the owner requested decisions, bug investigation, architecture and an AI-executable plan only, explicitly without application code changes.
 - The current plan is `docs/plans/v2.7-execution-plan.md`, with `v2.7-audit-evidence.md` and `v2.7-acceptance-checklist.md`. Read these before implementing the next editor changes; old bug/architecture plans now link to this entry. The architecture and compatibility notes below describe the existing implementation, not proof of correctness or a prohibition on the explicitly planned changes.
 - Read-only audit of the actual custom storage found 12 schemes, 181 ANI files, 145 ANI sequence chunks and 97 rate chunks. Four persisted ANI hotspot overrides disagreed with the first native frame entry. No user resource was modified.
 - Confirmed code paths: file-picker replacement skips the old-resource pool logic; ANI conversion ignores hotspot overrides; the live preview uses a fixed 12% offset; exported theme installers apply files but do not register the library; scheme deletion does not invalidate a loaded resource page; autosave rebuilds full directories and previews synchronously.
-- The planned direction remains Python/Qt for 2.7: incremental scheme commits, immutable editor snapshots, bounded worker tasks, native hotspot/ANI metadata, explicit click-selected preview, expandable replacement pool, shared library events, independent system-application snapshots, and theme EXE registration. None of these new plan items is implemented yet.
+- The planned direction remains Python/Qt for 2.7: incremental scheme commits, immutable editor snapshots, bounded worker tasks, native hotspot/ANI metadata, explicit click-selected preview, expandable replacement pool, shared library events, independent system-application snapshots, and theme EXE registration. T1 replacement safety and T2 revisioned scheme storage are implemented; later items remain pending.
 - Retain the existing bundled Python/PyInstaller export runtime. The proposed shared theme-installer entry/core must also ship as trusted build-source resources, generated from the same commit, so packaged managers can still export offline without a system Python or development checkout.
 - The acceptance plan contains 108 numbered cases and measured performance gates. All future 2.7 implementation/acceptance statuses remain pending. WPF is a later measured prototype, not an approved immediate rewrite.
 
@@ -16,7 +16,9 @@
 - T1 replacement-state implementation is complete in the working branch: `cursor_core.editor_state` owns pure replace/unassign/resource identity operations, and picker/drop/pool paths in `SchemePage` use the same mutation path.
 - Replacement validation now rejects damaged resources before state mutation while accepting all 244 current-library resources. Validation sniffs CUR/ANI signatures because one real `.cur` file contains RIFF/ACON ANI data; it also tolerates the exact full-file RIFF size variant present in the library.
 - Automated T1 evidence is in `tests/test_editor_state.py`, `tests/test_cursor_metadata.py`, and `docs/validation/v2.7-baseline.md`. The combined suite passed 53 tests; packaged/manual acceptance remains pending.
-- T2-T9 remain unimplemented. In particular, autosave is still synchronous and full-directory based until T2/T3 replace it; T1 prevents the known picker data loss but is not the performance fix.
+- T2 revisioned storage is complete in commit `82ca31a`: strict manifest loading, atomic JSON replacement, content-addressed assets/extras/sources, optimistic revision checks, and preservation of unknown manifest fields are now owned by `cursor_core.schemes`.
+- The complete automated suite passed 61 tests after T2. A read-only strict load opened all 12 real schemes with 0 errors; legacy manifests remain at revision 0 until their next save.
+- T3-T9 remain unimplemented. Autosave still invokes preparation synchronously from `SchemePage`, so T3 must move immutable save snapshots to a serial background controller before performance work can be considered complete.
 
 ## Current Architecture
 
