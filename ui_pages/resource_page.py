@@ -3,6 +3,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from PIL import Image
+from cursor_core.preview import fit_alpha_to_canvas
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -20,6 +23,8 @@ from qfluentwidgets import (
     ToolButton,
 )
 
+from .preview_controller import PreviewController
+
 
 class ResourcePage(QWidget):
     def __init__(
@@ -29,6 +34,7 @@ class ResourcePage(QWidget):
         parent=None,
         *,
         library_events=None,
+        preview_controller=None,
         drop_area_cls,
         cursor_preview_cls,
         open_file_names,
@@ -41,6 +47,7 @@ class ResourcePage(QWidget):
         self.backend = backend
         self.scheme_page = scheme_page
         self.library_events = library_events
+        self.previewController = preview_controller or PreviewController(self)
         self.drop_area_cls = drop_area_cls
         self.cursor_preview_cls = cursor_preview_cls
         self.open_file_names = open_file_names
@@ -51,7 +58,7 @@ class ResourcePage(QWidget):
         self.deleted: dict[str, Path] = {}
         self.selectedName: str | None = None
         self.cardWidgets: dict[str, QWidget] = {}
-        self.previewQueue: list[tuple[int, object, Path, int, object]] = []
+        self.previewQueue: list[tuple[int, object, tuple[Path, ...], int, int, tuple]] = []
         self.previewGeneration = 0
         self.previewBatchScheduled = False
         try:
@@ -281,11 +288,7 @@ class ResourcePage(QWidget):
             count_text = f"{len(extras)} 个资源，无映射" if self.backend.scheme_is_resource_only(name) else f"{len(files)} 个鼠标状态"
             card.setToolTip(f"{name}\n{count_text}")
             layout.addLayout(text)
-            preview_grid = QGridLayout()
-            preview_grid.setHorizontalSpacing(6)
-            preview_grid.setVerticalSpacing(6)
             columns = 5
-            preview_grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
             preview_items: list[tuple[Path, object | None]] = []
             mapped_paths: set[Path] = set()
             for role in self.backend.CURSOR_ROLES:
@@ -310,12 +313,20 @@ class ResourcePage(QWidget):
                 except OSError:
                     pass
                 preview_items.append((path, None))
-            for shown_index, (path, role) in enumerate(preview_items[:20]):
-                preview = self.cursor_preview_cls(self.previewSize)
-                preview.setToolTip(role.label if role else path.name)
-                preview_grid.addWidget(preview, shown_index // columns, shown_index % columns)
-                self.previewQueue.append((generation, preview, path, max(34, self.previewSize - 4), role))
-            layout.addLayout(preview_grid, 1)
+            shown_paths = tuple(path for path, _role in preview_items[:20])
+            rows = max(2, (len(shown_paths) + columns - 1) // columns)
+            preview_width = columns * self.previewSize + (columns - 1) * 6
+            preview_height = rows * self.previewSize + (rows - 1) * 6
+            preview = self.cursor_preview_cls(max(preview_width, preview_height))
+            preview.setFixedSize(preview_width, preview_height)
+            preview.setToolTip("\n".join(path.name for path in shown_paths))
+            layout.addWidget(preview, 1, Qt.AlignLeft | Qt.AlignTop)
+            signatures = []
+            for path in shown_paths:
+                stat = path.stat()
+                signatures.append((str(path.resolve()), stat.st_mtime_ns, stat.st_size))
+            key = (name, tuple(signatures), self.previewSize, columns, "resource-sheet-v1")
+            self.previewQueue.append((generation, preview, shown_paths, self.previewSize, columns, key))
             card.mousePressEvent = self.resourceCardPressHandler(name)
             self.updateResourceCardStyle(name)
             columns = max(1, getattr(self, "_resourceGridColumns", self.resourceGridColumns()))
@@ -334,11 +345,38 @@ class ResourcePage(QWidget):
     def renderPreviewBatch(self) -> None:
         self.previewBatchScheduled = False
         rendered = 0
-        while self.previewQueue and rendered < 6:
-            generation, preview, path, size, role = self.previewQueue.pop(0)
+        while self.previewQueue and rendered < 8:
+            generation, preview, paths, size, columns, key = self.previewQueue.pop(0)
             if generation != self.previewGeneration:
                 continue
-            preview.setPath(self.backend, path, size, role=role, showBadge=False)
+            backend = self.backend
+
+            def work(sources=paths, render_size=size, column_count=columns, renderer=backend):
+                rows = max(2, (len(sources) + column_count - 1) // column_count)
+                sheet = Image.new(
+                    "RGBA",
+                    (column_count * render_size + (column_count - 1) * 6, rows * render_size + (rows - 1) * 6),
+                    (0, 0, 0, 0),
+                )
+                for index, source in enumerate(sources):
+                    image = renderer.render_cursor_with_windows(source, render_size * 2) if source.suffix.lower() in {".cur", ".ani"} else None
+                    if image is None:
+                        image = renderer.cursor_preview_image_sized(source, (render_size * 2, render_size * 2), min(render_size * 2, 128))
+                    cell = fit_alpha_to_canvas(image, render_size, max(4, render_size // 8))
+                    x = (index % column_count) * (render_size + 6)
+                    y = (index // column_count) * (render_size + 6)
+                    sheet.alpha_composite(cell, (x, y))
+                return sheet
+
+            def done(image, error, expected=generation, widget=preview):
+                if expected != self.previewGeneration:
+                    return
+                if error is not None or image is None:
+                    widget.setText("...")
+                    return
+                widget.setImage(image)
+
+            self.previewController.request(key, work, done)
             rendered += 1
         self.schedulePreviewBatch()
 

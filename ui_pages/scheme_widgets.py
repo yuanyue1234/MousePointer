@@ -190,6 +190,11 @@ class CursorPreview(QLabel):
             self.setText("...")
         self.update()
 
+    def setImage(self, image: Image.Image) -> None:
+        pixmap = pixmap_from_image(image.convert("RGBA"))
+        self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.update()
+
     def setRoleIcon(self, backend, role, size: int = 42) -> None:
         if not role:
             self.badgeText = ""

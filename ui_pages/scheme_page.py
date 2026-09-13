@@ -60,6 +60,7 @@ from .io_helpers import open_path_no_console as default_open_path
 from .io_helpers import open_url_no_console as default_open_url
 from .io_helpers import resource_filter_reason as default_resource_filter_reason
 from .io_helpers import save_file_name as default_save_file_name
+from .preview_controller import PreviewController
 from .scheme_widgets import (
     CursorRow,
     DropArea,
@@ -79,6 +80,7 @@ class SchemePage(QWidget):
         parent=None,
         *,
         library_events=None,
+        preview_controller=None,
         open_path=None,
         open_url=None,
         open_file_name=None,
@@ -93,6 +95,7 @@ class SchemePage(QWidget):
         super().__init__(parent)
         self.backend = backend
         self.libraryEvents = library_events
+        self.previewController = preview_controller or PreviewController(self)
         self.open_path = open_path or default_open_path
         self.open_url = open_url or default_open_url
         self.open_file_name = open_file_name or default_open_file_name
@@ -118,10 +121,11 @@ class SchemePage(QWidget):
         self.animationIndex = 0
         self.animationPixmapCache: OrderedDict[tuple, list[tuple[QPixmap, tuple[float, float], int]]] = OrderedDict()
         self.animationStartedAt = 0.0
+        self.previewGeneration = 0
         self.schemeIconGeneration = 0
         self.schemeIconQueue: list[tuple[int, str, object, Path | None]] = []
         self.schemeIconBatchScheduled = False
-        self.schemeIconCache: OrderedDict[tuple[str, int, int], QPixmap] = OrderedDict()
+        self.schemeIconCache: OrderedDict[tuple, QPixmap] = OrderedDict()
         self.loadingScheme = False
         self.importSkipped: list[str] = []
         self.importFailed: list[str] = []
@@ -597,35 +601,13 @@ class SchemePage(QWidget):
         except Exception:
             return None
 
-    def schemeIconPixmap(self, path: Path | None) -> QPixmap:
+    def schemeIconSource(self, path: Path | None):
         if path is None:
             role = self.backend.ROLE_BY_REG.get("Arrow")
             path = self.backend.default_cursor_path(role) if role else None
         if not path or not path.exists():
-            return QPixmap()
-        stat = path.stat()
-        cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
-        cached = self.schemeIconCache.get(cache_key)
-        if cached is not None:
-            self.schemeIconCache.move_to_end(cache_key)
-            return cached
-        source = path
-        if path.suffix.lower() == ".ani":
-            frames = self.backend.ani_frame_paths(path)
-            if frames:
-                source = frames[0]
-        if source.suffix.lower() == ".cur":
-            image = self.backend.render_cursor_with_windows(source, 64)
-            if image is None:
-                image = self.backend.cursor_preview_image_sized(source, (64, 64), 52)
-        else:
-            image = self.backend.cursor_preview_image_sized(source, (64, 64), 52)
-        pixmap = pixmap_from_image(fit_alpha_to_canvas(image, 64, 8))
-        self.schemeIconCache[cache_key] = pixmap
-        self.schemeIconCache.move_to_end(cache_key)
-        while len(self.schemeIconCache) > 64:
-            self.schemeIconCache.popitem(last=False)
-        return pixmap
+            return None
+        return path
 
     def scheduleSchemeIconBatch(self) -> None:
         if self.schemeIconBatchScheduled or not self.schemeIconQueue:
@@ -644,14 +626,48 @@ class SchemePage(QWidget):
     def loadSchemeIconBatch(self) -> None:
         self.schemeIconBatchScheduled = False
         loaded = 0
-        while self.schemeIconQueue and loaded < 3:
+        while self.schemeIconQueue and loaded < 6:
             generation, name, button, path = self.schemeIconQueue.pop(0)
             if generation != self.schemeIconGeneration or self.schemeButtons.get(name) is not button:
                 continue
             try:
-                pixmap = self.schemeIconPixmap(path)
-                if not pixmap.isNull():
-                    button.setIcon(QIcon(pixmap))
+                source = self.schemeIconSource(path)
+                if source is None:
+                    continue
+                stat = source.stat()
+                cache_key = (str(source.resolve()), stat.st_mtime_ns, stat.st_size, 64, "scheme-icon-v2")
+                cached = self.schemeIconCache.get(cache_key)
+                if cached is not None:
+                    self.schemeIconCache.move_to_end(cache_key)
+                    button.setIcon(QIcon(cached))
+                    loaded += 1
+                    continue
+                backend = self.backend
+
+                def work(cursor=source, renderer=backend):
+                    frame = cursor
+                    if renderer.cursor_is_animated(cursor):
+                        frames = renderer.ani_frame_paths(cursor)
+                        if frames:
+                            frame = frames[0]
+                    image = renderer.render_cursor_with_windows(frame, 64) if frame.suffix.lower() == ".cur" else None
+                    if image is None:
+                        image = renderer.cursor_preview_image_sized(frame, (64, 64), 52)
+                    return fit_alpha_to_canvas(image, 64, 8)
+
+                def done(image, error, expected=generation, scheme=name, widget=button, key=cache_key):
+                    if error is not None or image is None:
+                        return
+                    if expected != self.schemeIconGeneration or self.schemeButtons.get(scheme) is not widget:
+                        return
+                    pixmap = pixmap_from_image(image)
+                    self.schemeIconCache[key] = pixmap
+                    self.schemeIconCache.move_to_end(key)
+                    while len(self.schemeIconCache) > 64:
+                        self.schemeIconCache.popitem(last=False)
+                    widget.setIcon(QIcon(pixmap))
+
+                self.previewController.request(cache_key, work, done)
             except Exception as exc:
                 self.backend.log_error(f"方案图标加载失败：{name}", exc)
             loaded += 1
@@ -1147,6 +1163,8 @@ class SchemePage(QWidget):
             self.autoSaveCurrentScheme()
 
     def updateLargePreview(self, reg_name: str):
+        self.previewGeneration += 1
+        generation = self.previewGeneration
         self.current_preview = reg_name
         self.animationTimer.stop()
         self.animationFrames = []
@@ -1166,46 +1184,78 @@ class SchemePage(QWidget):
                 cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
                 cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, cursor_size, hotspot_override)
                 cached = self.animationPixmapCache.get(cache_key)
-                if cached is None:
-                    frames = self.backend.ani_playback_steps(path)
-                    cached = [
-                        (self.renderPreviewPixmap(frame), hotspot_override or self.hotspotRatioForPath(frame, role), duration)
-                        for frame, duration in frames
-                    ]
-                    if cached:
-                        self.animationPixmapCache[cache_key] = cached
-                        self.animationPixmapCache.move_to_end(cache_key)
-                        while len(self.animationPixmapCache) > 4:
-                            self.animationPixmapCache.popitem(last=False)
-                else:
+                if cached is not None:
                     self.animationPixmapCache.move_to_end(cache_key)
                 if cached:
                     self.animationFrames = list(cached)
                     self.animationStartedAt = time.monotonic()
                     self.nextAnimationFrame()
                     return
-            self.largePreview.setPreview(
-                self.renderPreviewPixmap(path),
-                hotspot_override or self.hotspotRatioForPath(path, role),
-            )
+                backend = self.backend
+
+                def load_animation(source=path, renderer=backend, override=hotspot_override, cursor_role=role, size=cursor_size):
+                    loaded = []
+                    for frame, duration in renderer.ani_playback_steps(source):
+                        image = renderer.cursor_preview_image_sized(frame, (size, size), size)
+                        hotspot = override
+                        if hotspot is None:
+                            try:
+                                hotspot = renderer.cursor_hotspot_ratio(frame)
+                            except Exception:
+                                hotspot = None
+                        loaded.append((image, hotspot or cursor_role.hotspot_ratio, duration))
+                    return loaded
+
+                def animation_ready(images, error, expected=generation, key=cache_key):
+                    if expected != self.previewGeneration:
+                        return
+                    if error is not None or not images:
+                        self.largePreview.clearPreview()
+                        if error is not None:
+                            self.backend.log_error("Fluent ANI 预览失败", error)
+                        return
+                    pixmaps = [(pixmap_from_image(image), hotspot, duration) for image, hotspot, duration in images]
+                    self.animationPixmapCache[key] = pixmaps
+                    self.animationPixmapCache.move_to_end(key)
+                    while len(self.animationPixmapCache) > 4:
+                        self.animationPixmapCache.popitem(last=False)
+                    self.animationFrames = list(pixmaps)
+                    self.animationStartedAt = time.monotonic()
+                    self.nextAnimationFrame()
+
+                self.previewController.request(cache_key + ("animation-v2",), load_animation, animation_ready)
+                return
+
+            stat = path.stat()
+            cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
+            cache_key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, cursor_size, "large-v2")
+            backend = self.backend
+
+            def load_static(source=path, renderer=backend, size=cursor_size, override=hotspot_override, cursor_role=role):
+                image = renderer.cursor_preview_image_sized(source, (size, size), size)
+                hotspot = override
+                if hotspot is None and source.suffix.lower() in {".cur", ".ani"}:
+                    try:
+                        hotspot = renderer.cursor_hotspot_ratio(source)
+                    except Exception:
+                        hotspot = None
+                return image, hotspot or cursor_role.hotspot_ratio
+
+            def static_ready(value, error, expected=generation):
+                if expected != self.previewGeneration:
+                    return
+                if error is not None or value is None:
+                    self.largePreview.clearPreview()
+                    if error is not None:
+                        self.backend.log_error("Fluent 预览失败", error)
+                    return
+                image, hotspot = value
+                self.largePreview.setPreview(pixmap_from_image(image), hotspot)
+
+            self.previewController.request(cache_key, load_static, static_ready)
         except Exception as exc:
             self.largePreview.clearPreview()
             self.backend.log_error("Fluent 预览失败", exc)
-
-    def renderPreviewPixmap(self, path: Path) -> QPixmap:
-        cursor_size = self.backend.size_level_to_pixels(self.sizeLevel)
-        image = self.backend.cursor_preview_image_sized(path, (cursor_size, cursor_size), cursor_size)
-        return pixmap_from_image(image)
-
-    def hotspotRatioForPath(self, path: Path, role) -> tuple[float, float]:
-        if path.suffix.lower() in {".cur", ".ani"}:
-            try:
-                ratio = self.backend.cursor_hotspot_ratio(path)
-                if ratio is not None:
-                    return ratio
-            except Exception as exc:
-                self.backend.log_error("读取预览焦点失败", exc)
-        return role.hotspot_ratio if role else (0.0, 0.0)
 
     def renderRoleIconPixmap(self, role) -> QPixmap:
         if not role:

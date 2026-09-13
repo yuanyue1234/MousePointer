@@ -40,6 +40,7 @@ from ui_pages.io_helpers import (
     save_file_name,
 )
 from ui_pages.popup_style import apply_popup_layer_style, style_popup_menu
+from ui_pages.preview_controller import PreviewController
 from ui_pages.resource_page import ResourcePage
 from ui_pages.scheme_page import SchemePage
 from ui_pages.scheme_widgets import (
@@ -115,10 +116,15 @@ class MousePointerFluentWindow(FluentWindow):
             pass
 
         self.schemeLibraryEvents = SchemeLibraryEvents(self)
+        self.previewController = PreviewController(self)
+        app = QApplication.instance()
+        if app:
+            app.aboutToQuit.connect(self.previewController.close)
         self.schemePage = SchemePage(
             backend,
             self,
             library_events=self.schemeLibraryEvents,
+            preview_controller=self.previewController,
             open_path=open_path_no_console,
             open_url=open_url_no_console,
             open_file_name=open_file_name,
@@ -135,6 +141,7 @@ class MousePointerFluentWindow(FluentWindow):
             self.schemePage,
             self,
             library_events=self.schemeLibraryEvents,
+            preview_controller=self.previewController,
             drop_area_cls=DropArea,
             cursor_preview_cls=CursorPreview,
             open_file_names=open_file_names,
