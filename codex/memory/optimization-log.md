@@ -875,3 +875,33 @@
 ### Git
 
 - T6 code commit: `f6766e2` (`feat: pin selected cursor preview and expand replacement pool`).
+
+## 2026-09-14 - v2.7 T7 Immutable Applied Cursors And Recoverable Library Operations
+
+### Completed
+
+- Added a per-user cross-process cursor-application lock and content-addressed immutable cursor copies under `%APPDATA%\MouseCursorThemeBuilder\applied_cursors\files`.
+- Registry writes now cover all cursor roles. Missing roles use Windows defaults instead of inheriting the previous scheme, and the persisted `current_applied.json` records the complete effective mapping only after refresh succeeds.
+- Backups now include `CursorBaseSize` and protected copies of existing external cursor files. Manual apply replaces the restore point; automatic apply preserves it, creating one only when none exists.
+- Apply and restore failures attempt an exact registry rollback, including deleting values that did not previously exist. A second rollback failure sets `cursor_state_uncertain=true` without confirming the new current scheme.
+- Automatic, timer, input and week application use the shared application service and no longer force the editor to load the applied scheme.
+- Added core display-name rename with a stable storage key and revision check. Scheme picker, resource cards, switch controls and week controls show the display name while persisting the key.
+- Unified Scheme and Resource page deletion through a same-volume `scheme_trash` operation with an eight-second Undo action. Restore refuses key conflicts and library events refresh both pages.
+- Automatic switching now excludes resource-only/malformed entries and ignores deleted stale references instead of logging repeated apply failures.
+
+### Validation
+
+- Full compileall passed; full unittest discovery passed 93 tests in about 23.3 seconds.
+- Transaction tests cover immutable staging, all-role writes, default fallback, protected backups, successful applied-state publication, successful rollback, failed rollback uncertainty, stable-key rename and delete/restore conflicts.
+- Read-only actual-library staging copied all 174 mapped files from 11 applicable schemes into a temporary immutable store; every source/copy SHA-256 matched.
+- Two independent Python processes contended on the real Windows `msvcrt` file lock. The second waited 1.056 seconds while the first held the lock, proving cross-process serialization.
+
+### Pending
+
+- W01-W08 real registry/apply/delete/reload/restore checks on Win10 and Win11. Automated registry fakes verify transaction ordering but do not replace these checks.
+- T8 package EXE library registration and payload equivalence; T9 packaged release acceptance.
+- Trash history UI beyond the immediate Undo window, and T3 external filesystem watching remain follow-ups.
+
+### Git
+
+- T7 code commit: `20e05e2` (`fix: keep applied cursors independent of editable schemes`).

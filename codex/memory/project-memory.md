@@ -29,6 +29,9 @@
 - Resource cards now render one asynchronous composite sheet per scheme instead of 15-20 child preview widgets, while retaining up to 20 visible resources and a minimum two-row canvas. Actual-library sampling: role-switch P95 22.3ms/max 24.3ms; decode-time heartbeat P95 23.8ms/max 36.6ms; startup heartbeat P95 18.3ms/max 30.8ms. Synchronous resource card construction remains about 477ms and is a known T5/T6 follow-up.
 - T6 layout and selection behavior is implemented in commit `f6766e2`: role hover is visual-only, explicit click/keyboard selection pins the live preview, each row has separate file/hotspot/pool tools, and non-selected edits do not steal the preview.
 - The editor now has a persisted vertical splitter and expand/restore state for replacement resources. Below 820 DIP it exposes editor/preview segmented pages while leaving apply/restore and save state in a fixed footer. The same widgets remain in the horizontal splitter, avoiding Qt ownership churn during responsive transitions. The suite passed 83 tests after T6.
+- T7 is implemented in commit `20e05e2`: every system application stages content-addressed immutable cursor files in fixed APPDATA, writes a complete 17-role effective mapping, serializes callers with a real cross-process file lock, and publishes `current_applied.json` only after Windows refresh succeeds.
+- Cursor backup now captures size and protected copies of external cursor paths. Manual applies advance the restore point; automatic applies preserve it. Failed apply/restore rolls registry values back exactly and records `cursor_state_uncertain=true` if rollback itself fails.
+- Scheme deletion from either Scheme or Resource page moves the directory to same-volume `scheme_trash` and offers immediate Undo. Renaming changes the manifest display name and revision but keeps the directory key, so schedules remain valid. All scheme selectors display names while persisting stable keys.
 
 ## Current Architecture
 
@@ -77,6 +80,7 @@
 - Custom schemes can export a ZIP containing `install.inf`, assets, and extras; generated installer EXEs embed the INF and copy it beside installed cursor files.
 - GDI previews currently normalize all-zero alpha, but the 2.7 audit found an earlier correctness issue: `GetDIBits` is called while the bitmap is still selected and its result is unchecked. Correct capture, API signatures and mask/alpha handling must precede any transparency fallback; never conceal a failed read as a valid preview.
 - Resource-only imports remain excluded from automatic switching, but they are visible in the Scheme editor so users can assign extras to cursor roles and convert them into applicable schemes.
+- Automatic scheme discovery requires at least one existing mapped file. Resource-only, malformed and deleted schedule targets are ignored. Automatic application must not load a different scheme into the editor or overwrite an existing manual restore point.
 - Scheme directory replacement supports cross-volume staging because portable builds and user storage may live on different drive letters.
 - The main navigation is compact by default and expands automatically when the window is maximized or fullscreen.
 - The visible scheme selector is a horizontal newest-first quick picker whose buttons use each scheme's `Arrow` (`正常选择`) cursor as the icon and keep names in tooltips only. Keep the hidden `schemeBox` compatibility state because switch/resource/week pages and older callers still use its API.
@@ -99,6 +103,7 @@
 - Closing hides the current GUI into the visible tray by default. It must not quit and spawn a second tray process. Users can explicitly disable tray retention; active automatic rules still retain a background process when the tray is disabled.
 - The packaged default should be the onedir fast-start build. Keep the one-file build for transport compatibility because its bootloader extraction roughly doubles startup time.
 - System cursor, registry, tray, and auto-start behavior require real Win10/Win11 verification.
+- Registry paths for applied schemes must point only to `%APPDATA%\MouseCursorThemeBuilder\applied_cursors\files`, Windows system defaults, or a protected restore copy. Never point them directly at a mutable scheme directory or user source file. `current_applied.json` and `cursor_state_uncertain` are the authoritative success/uncertainty records.
 - `.venv` has been restored locally and is ignored by git; use it for full UI-dependent tests.
 
 ## Known Gaps
