@@ -792,3 +792,31 @@
 ### Git
 
 - T3 foundation commit: `9272168` (`refactor: isolate editor snapshots and publish library changes`).
+
+## 2026-09-13 - v2.7 T4 Native Hotspot, ANI And Win32 Rendering
+
+### Completed
+
+- Added strict CUR directory parsing, native hotspot ratios and all-resolution hotspot rewriting in `cursor_core.cursor_codec`.
+- Added RIFF/ACON chunk traversal limited to `LIST/fram`, strict `anih`/frame/step/seq/rate validation, unknown-chunk preservation and all-frame CUR hotspot rewriting.
+- Kept ICO-frame ANI import/application compatible while disabling unsupported hotspot editing with a clear message.
+- Routed `main.py` compatibility helpers and editor saving through the codec. ANI playback now honors `seq`, `rate` and `jifRate` on a monotonic clock and no longer truncates to 36 frames or assumes 90ms.
+- Replaced the unsafe inline Win32 renderer with a core renderer that declares pointer-width ctypes signatures, validates GDI calls, deselects bitmaps before reading and releases all handles. Dual black/white rendering reconstructs a transparent RGBA cursor without deleting pixels by corner color.
+- Live preview positioning now uses the effective native/override hotspot and permits correct edge clipping. The hotspot dialog has X/Y controls and restore-native behavior.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 78 tests in about 10.2 seconds.
+- Actual library read-only scan: 182 ANI-signature files parsed, 0 errors, 2,173 frames. In-memory hotspot rewrite plus reread succeeded for every frame entry without changing file length or touching source files.
+- Actual resource compatibility remained 244 accepted, 0 rejected.
+- New Win32 renderer read all 174 mapped cursor files from 12 schemes: 0 failures and 0 blank alpha results. The system default Arrow also rendered with a transparent non-full alpha bounding box.
+- Offscreen hotspot-dialog visual check found no control overlap at 560x620; the offscreen environment lacked Chinese glyphs, so typography still needs packaged GUI review.
+
+### Pending
+
+- Real Windows apply/readback and click-point checks for CUR/ANI hotspot behavior on Win10 and Win11.
+- T5 bounded background preview/cache and measured performance; T6 layout; T7-T9 installed snapshots, theme registration, packaging and release.
+
+### Git
+
+- T4 code commit: `79d9807` (`fix: honor native cursor hotspots and ANI timing`).
