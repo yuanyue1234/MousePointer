@@ -18,7 +18,10 @@
 - Automated T1 evidence is in `tests/test_editor_state.py`, `tests/test_cursor_metadata.py`, and `docs/validation/v2.7-baseline.md`. The combined suite passed 53 tests; packaged/manual acceptance remains pending.
 - T2 revisioned storage is complete in commit `82ca31a`: strict manifest loading, atomic JSON replacement, content-addressed assets/extras/sources, optimistic revision checks, and preservation of unknown manifest fields are now owned by `cursor_core.schemes`.
 - The complete automated suite passed 61 tests after T2. A read-only strict load opened all 12 real schemes with 0 errors; legacy manifests remain at revision 0 until their next save.
-- T3-T9 remain unimplemented. Autosave still invokes preparation synchronously from `SchemePage`, so T3 must move immutable save snapshots to a serial background controller before performance work can be considered complete.
+- T3 foundation is implemented in commit `9272168`: `cursor_core.editor_save` persists immutable requests, `ui_pages.editor_controller` owns per-scheme debounce/merge/revision state and a serial non-daemon writer, and `SchemePage` no longer contains the old synchronous save/distribution path.
+- Apply, ZIP export and installer export now use protected save barriers bound to the click-time snapshot. Library changes are signaled to the resource and switch pages; hidden pages become dirty, visible resource refreshes are coalesced and retain scroll position. Exit waits for writes and explicitly handles failed drafts; storage-root changes and deletion are blocked while affected writes are unresolved.
+- T3 measured temporary-library evidence: editor mutation returned in 6.97ms and its debounced image save reached revision 2 in 0.606s; offscreen full-window construction took 0.533s. The full suite passed 70 tests.
+- T3 is not yet fully closed: undo/redo history, external filesystem watching/storage generations, granular `SchemeChange` payloads, truly local card updates and the remaining Q17-Q24 GUI/manual cases are pending. T4-T9 also remain pending.
 
 ## Current Architecture
 

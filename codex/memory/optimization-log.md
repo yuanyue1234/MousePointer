@@ -763,3 +763,32 @@
 ### Git
 
 - T2 code commit: `82ca31a` (`refactor: add revisioned scheme storage`).
+
+## 2026-09-13 - v2.7 T3 Editor Save Controller Foundation
+
+### Completed
+
+- Added immutable `EditorSaveRequest`/`EditorSaveResult` values and moved conversion, source checks, extras staging and revisioned commits into `cursor_core.editor_save`.
+- Added `ui_pages.editor_controller.py`: 200ms debounce, 1s maximum pending delay, one non-daemon writer, per-scheme latest snapshots, protected action snapshots, independent task ids, revision advancement and retained failed drafts.
+- Removed the obsolete synchronous save/distribution implementation from `SchemePage`. Rapid editor actions now return before conversion and disk copying begin.
+- Bound apply, ZIP export and installer export to their click-time committed snapshot. A save failure prevents the requested system or export action.
+- Added one shared Qt scheme-library event source. Resource refreshes are coalesced and preserve scroll; hidden resource/switch pages become dirty; scheme Arrow icons refresh independently.
+- Prevented delete and storage-root changes while related writes or failed drafts are unresolved. Real exit waits for saves, offers retry/cancel after five seconds, and requires explicit discard after a save failure; tray exit now follows this path.
+- Removed the old `QApplication.processEvents()` calls from candidate-pool mutations.
+
+### Validation
+
+- Full compileall passed.
+- Full unittest discovery passed: 70 tests in about 7.3 seconds.
+- Controlled concurrency tests use events to prove same-scheme merge, cross-scheme preservation, revision chaining, retained failure drafts and protected action ordering.
+- Temporary-library timing: image replacement returned in 6.97ms; debounced save completed in 0.606s at revision 2.
+- Offscreen full-window smoke: construction 0.533s, no pending save, no assembly/signal error.
+
+### Pending
+
+- Complete T3 with undo/redo, external library watching/storage-generation invalidation, structured granular `SchemeChange`, local card mutation and remaining Q17-Q24 manual GUI cases.
+- T4-T9 native CUR/ANI hotspot and rendering, bounded preview work, layout redesign, installed snapshots, theme EXE registration, packaging and release acceptance.
+
+### Git
+
+- T3 foundation commit: `9272168` (`refactor: isolate editor snapshots and publish library changes`).
