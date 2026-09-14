@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from .cursor_codec import CursorFormatError, parse_ani, parse_cur_entries
 
@@ -23,6 +24,22 @@ DOCUMENT_RESOURCE_EXTS = {
 }
 IMAGE_RESOURCE_MAX_BYTES = 1 * 1024 * 1024
 CURSOR_RESOURCE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def resource_content_fingerprint(paths: Iterable[Path]) -> str:
+    hashes = []
+    for path in paths:
+        path = Path(path)
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+        hashes.append(digest.hexdigest())
+    if not hashes:
+        return ""
+    return hashlib.sha256("\n".join(sorted(hashes)).encode("ascii")).hexdigest()
 
 
 def path_is_safe_relative(name: str) -> bool:

@@ -291,14 +291,25 @@ def restore_deleted_scheme(
 
 
 @contextmanager
-def library_write_lock(library: Path, timeout: float = 5.0) -> Iterator[None]:
+def library_write_lock(
+    library: Path,
+    timeout: float = 5.0,
+    *,
+    lock_name: str = ".scheme-library.lock",
+) -> Iterator[None]:
     library = Path(library)
     library.mkdir(parents=True, exist_ok=True)
-    lock_path = library / ".scheme-library.lock"
-    handle = lock_path.open("a+b")
-    if lock_path.stat().st_size == 0:
-        handle.write(b"\0")
-        handle.flush()
+    lock_path = library / lock_name
+    try:
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        pass
+    else:
+        try:
+            os.write(descriptor, b"\0")
+        finally:
+            os.close(descriptor)
+    handle = lock_path.open("r+b")
     deadline = time.monotonic() + max(0.0, timeout)
     locked = False
     try:
@@ -439,10 +450,10 @@ def commit_prepared_scheme(
         }
 
         merged = copy.deepcopy(old_manifest)
-        for field in ("name", "hotspots", "resource_only", "import_note", "source_files", "package_id"):
+        for field in ("name", "hotspots", "resource_only", "import_note", "source_files", "package_id", "cursor_size_pixels"):
             if field in manifest:
                 merged[field] = copy.deepcopy(manifest[field])
-            elif field in {"hotspots", "resource_only", "import_note", "source_files", "package_id"}:
+            elif field in {"hotspots", "resource_only", "import_note", "source_files", "package_id", "cursor_size_pixels"}:
                 merged.pop(field, None)
         merged["name"] = str(manifest.get("name", merged.get("name", key))).strip() or key
         merged["files"] = committed_files

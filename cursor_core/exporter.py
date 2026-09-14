@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -7,6 +9,12 @@ from typing import Mapping
 
 from .cursors import CURSOR_SCHEME_ORDER
 from .schemes import SchemeSnapshot
+from .storage import write_json_atomic
+
+
+CURSOR_PACKAGE_MANIFEST = "mousepointer-package.json"
+CURSOR_PACKAGE_FORMAT = "mousepointer.cursor-package"
+CURSOR_PACKAGE_VERSION = 1
 
 
 def _safe_inf_text(value: str) -> str:
@@ -125,6 +133,7 @@ def stage_scheme_payload(
     package_dir: Path,
     *,
     include_extras: bool = False,
+    cursor_size_pixels: int | None = None,
 ) -> dict[str, str]:
     package_dir = Path(package_dir)
     if package_dir.exists():
@@ -132,6 +141,8 @@ def stage_scheme_payload(
     assets_dir = package_dir / "assets"
     assets_dir.mkdir(parents=True)
     files: dict[str, str] = {}
+    package_files: dict[str, str] = {}
+    packaged_resources: dict[str, str] = {}
     for reg_name, relative in snapshot.files.items():
         source = snapshot.scheme_dir / relative
         if not source.is_file():
@@ -139,6 +150,10 @@ def stage_scheme_payload(
         target = assets_dir / Path(relative).name
         shutil.copy2(source, target)
         files[reg_name] = target.name
+        package_files[reg_name] = (Path("assets") / target.name).as_posix()
+        packaged_resources[Path(relative).as_posix()] = package_files[reg_name]
+    package_extras: list[str] = []
+    package_sources: dict[str, str] = {}
     if include_extras:
         for relative in snapshot.extras:
             source = snapshot.scheme_dir / relative
@@ -147,11 +162,39 @@ def stage_scheme_payload(
             target = package_dir / "extras" / Path(relative).name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-        for relative in snapshot.source_files.values():
+            packaged_extra = (Path("extras") / target.name).as_posix()
+            package_extras.append(packaged_extra)
+            packaged_resources[Path(relative).as_posix()] = packaged_extra
+        for generated, relative in snapshot.source_files.items():
             source = snapshot.scheme_dir / relative
             if not source.is_file():
                 raise FileNotFoundError(f"方案原始素材不存在：{source}")
             target = package_dir / "sources" / Path(relative).name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+            packaged_generated = packaged_resources.get(Path(generated).as_posix())
+            if packaged_generated:
+                package_sources[packaged_generated] = (Path("sources") / target.name).as_posix()
+    fingerprints = {}
+    for path in sorted(item for item in package_dir.rglob("*") if item.is_file()):
+        fingerprints[path.relative_to(package_dir).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    identity = {
+        "format": CURSOR_PACKAGE_FORMAT,
+        "version": CURSOR_PACKAGE_VERSION,
+        "key": snapshot.key,
+        "name": snapshot.name,
+        "files": package_files,
+        "extras": package_extras,
+        "hotspots": {reg: [point[0], point[1]] for reg, point in snapshot.hotspots.items()},
+        "source_files": package_sources,
+        "cursor_size_pixels": int(cursor_size_pixels) if cursor_size_pixels else None,
+        "fingerprints": fingerprints,
+    }
+    package_id = hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    write_json_atomic(package_dir / CURSOR_PACKAGE_MANIFEST, {
+        "package_id": package_id,
+        **identity,
+    })
     return files

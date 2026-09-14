@@ -45,8 +45,14 @@ from qfluentwidgets import (
 
 from cursor_core.editor_save import EditorSaveRequest, EditorSaveResult, persist_editor_save
 from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, unassign_role
-from cursor_core.exporter import stage_scheme_payload
-from cursor_core.importer import ARCHIVE_RESOURCE_EXTS, DOCUMENT_RESOURCE_EXTS, EXTRA_RESOURCE_EXTS, replacement_resource_content_reason
+from cursor_core.exporter import CURSOR_PACKAGE_MANIFEST, stage_scheme_payload
+from cursor_core.importer import (
+    ARCHIVE_RESOURCE_EXTS,
+    DOCUMENT_RESOURCE_EXTS,
+    EXTRA_RESOURCE_EXTS,
+    replacement_resource_content_reason,
+    resource_content_fingerprint,
+)
 from cursor_core.preview import fit_alpha_to_canvas
 
 from .common import TaskSignal
@@ -239,7 +245,10 @@ class SchemePage(QWidget):
         self.importFolderButton = ToolButton()
         self.importFolderButton.setIcon(FIF.FOLDER)
         self.importFolderButton.setToolTip("导入文件夹")
-        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton]:
+        self.legacyImportButton = ToolButton()
+        self.legacyImportButton.setIcon(FIF.FOLDER_ADD)
+        self.legacyImportButton.setToolTip("导入旧版已安装鼠标样式")
+        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton, self.legacyImportButton]:
             button.setFixedSize(42, 42)
             toolbar.addWidget(button)
         toolbar.addStretch(1)
@@ -497,6 +506,7 @@ class SchemePage(QWidget):
 
         self.importButton.clicked.connect(self.importPackage)
         self.importFolderButton.clicked.connect(self.importFolder)
+        self.legacyImportButton.clicked.connect(self.importLegacyLibrary)
         self.emptyImportButton.clicked.connect(self.importPackage)
         self.emptyImportFolderButton.clicked.connect(self.importFolder)
         self.emptyOnlineLibraryButton.clicked.connect(self.openOnlineLibrary)
@@ -931,6 +941,21 @@ class SchemePage(QWidget):
         else:
             self.syncSchemePicker("")
             self.clearSelection()
+        self.updateRuntimeInfo()
+        self.updateFirstRunState()
+
+    def refreshSchemeIndex(self) -> None:
+        current = self.schemeBox.currentText().strip()
+        self.invalidateSchemeCache()
+        names = self.schemeNames(include_resource_only=True)
+        blocked = self.schemeBox.blockSignals(True)
+        self.schemeBox.clear()
+        self.schemeBox.addItems(names)
+        if current in names:
+            self.schemeBox.setCurrentText(current)
+        self.schemeBox.blockSignals(blocked)
+        self.refreshSchemePicker(names)
+        self.syncSchemePicker(current if current in names else "")
         self.updateRuntimeInfo()
         self.updateFirstRunState()
 
@@ -1622,6 +1647,76 @@ class SchemePage(QWidget):
         if folder:
             self.importPackagesAsync([Path(folder)])
 
+    def legacyImportCandidates(self, legacy_root: Path) -> tuple[list[Path], list[Path]]:
+        legacy_root = Path(legacy_root)
+        if not legacy_root.is_dir():
+            return [], []
+        roots = [
+            child
+            for child in legacy_root.iterdir()
+            if child.is_dir() and any(
+                path.is_file() and not self.resource_filter_reason(path)
+                for path in child.rglob("*")
+            )
+        ]
+        direct_files = [
+            path
+            for path in legacy_root.iterdir()
+            if path.is_file() and not self.resource_filter_reason(path)
+        ]
+        if direct_files:
+            roots.insert(0, legacy_root)
+
+        existing = set()
+        for key in self.schemeNames(include_resource_only=True):
+            try:
+                snapshot = self.backend.load_scheme_snapshot(key)
+                paths = [snapshot.scheme_dir / relative for relative in snapshot.files.values()]
+                paths.extend(snapshot.scheme_dir / relative for relative in snapshot.extras)
+                fingerprint = resource_content_fingerprint(paths)
+                if fingerprint:
+                    existing.add(fingerprint)
+            except Exception:
+                continue
+
+        candidates = []
+        duplicates = []
+        seen = set(existing)
+        for root in roots:
+            source_paths = root.iterdir() if root == legacy_root else root.rglob("*")
+            files = [
+                path
+                for path in source_paths
+                if path.is_file() and not self.resource_filter_reason(path)
+            ]
+            fingerprint = resource_content_fingerprint(files)
+            if not fingerprint:
+                continue
+            if fingerprint in seen:
+                duplicates.append(root)
+                continue
+            seen.add(fingerprint)
+            candidates.append(root)
+        return candidates, duplicates
+
+    def importLegacyLibrary(self) -> None:
+        legacy_root = Path(self.backend.APP_DATA).parent / "MouseCursorThemes"
+        candidates, duplicates = self.legacyImportCandidates(legacy_root)
+        discovered = len(candidates) + len(duplicates)
+        if not discovered:
+            self.showWarn("未找到旧版方案", f"没有在此位置找到可导入资源：\n{legacy_root}")
+            return
+        if not candidates:
+            self.showInfo("无需导入", f"找到 {discovered} 份旧版方案，内容均已存在于当前资源库。")
+            return
+        detail = f"找到 {discovered} 份旧版方案，可导入 {len(candidates)} 份"
+        if duplicates:
+            detail += f"，将跳过 {len(duplicates)} 份重复内容"
+        detail += "。\n\n是否开始导入？"
+        if QMessageBox.question(self, "导入旧版鼠标样式", detail) != QMessageBox.Yes:
+            return
+        self.importPackagesAsync(candidates, title="正在导入旧版鼠标样式")
+
     def importPackagesAsync(self, packages: list[Path], title: str = "正在导入资源", after_done=None) -> None:
         packages = [Path(path) for path in packages]
         if not packages:
@@ -1672,6 +1767,9 @@ class SchemePage(QWidget):
             return imported
 
     def detectSchemeRoots(self, extracted: Path) -> list[Path]:
+        package_roots = [path.parent for path in extracted.rglob(CURSOR_PACKAGE_MANIFEST) if path.is_file()]
+        if package_roots:
+            return list(dict.fromkeys(package_roots))
         inf_roots = []
         for inf in (path for path in extracted.rglob("*") if path.is_file() and path.suffix.lower() == ".inf"):
             root = inf.parent
@@ -1737,6 +1835,12 @@ class SchemePage(QWidget):
 
     def importRootAsScheme(self, root: Path, raw_name: str, search_root: Path | None = None, *, duplicate_policy: str = "ask") -> str:
         try:
+            if (root / CURSOR_PACKAGE_MANIFEST).is_file():
+                result = self.backend.register_cursor_package(root)
+                if result.reused:
+                    self.importSkipped.append(result.snapshot.name)
+                    return ""
+                return result.snapshot.key
             name = self.backend.sanitize_name(raw_name)
             if name in self.backend.DEFAULT_SCHEME_NAMES:
                 name = f"{name}_资源"
@@ -1947,7 +2051,12 @@ class SchemePage(QWidget):
         inf_source_subdir: str,
         include_extras: bool = False,
     ) -> tuple[dict[str, str], Path]:
-        files = stage_scheme_payload(snapshot, package_dir, include_extras=include_extras)
+        files = stage_scheme_payload(
+            snapshot,
+            package_dir,
+            include_extras=include_extras,
+            cursor_size_pixels=pixels,
+        )
         inf_path = self.backend.write_cursor_inf(
             package_dir / "install.inf",
             theme,
@@ -2030,7 +2139,20 @@ class SchemePage(QWidget):
                     package_dir,
                     installer_theme,
                     pixels,
-                    inf_source_subdir="",
+                    inf_source_subdir="assets",
+                    include_extras=True,
+                )
+                core_source = self.backend.resource_path("assets/package_core/cursor_core")
+                if not core_source.is_dir():
+                    core_source = self.backend.APP_DIR / "cursor_core"
+                if not core_source.is_dir():
+                    raise RuntimeError("安装器核心源码缺失，请重新构建完整版本。")
+                core_target = package_dir / "cursor_core"
+                shutil.copytree(
+                    core_source,
+                    core_target,
+                    dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 )
                 installer_py = package_dir / "install_cursor_theme.py"
                 installer_py.write_text(
@@ -2058,11 +2180,19 @@ class SchemePage(QWidget):
                     str(self.backend.WORK_ROOT / "pyinstaller"),
                     "--specpath",
                     str(self.backend.WORK_ROOT / "spec"),
+                    "--paths",
+                    str(package_dir),
                     "--add-data",
                     f"{package_dir / 'assets'};assets",
                     "--add-data",
                     f"{inf_path};.",
+                    "--add-data",
+                    f"{package_dir / CURSOR_PACKAGE_MANIFEST};.",
                 ]
+                for folder_name in ("extras", "sources"):
+                    data_folder = package_dir / folder_name
+                    if data_folder.is_dir():
+                        command.extend(["--add-data", f"{data_folder};{folder_name}"])
                 if icon_path and icon_path.exists():
                     command.extend(["--icon", str(icon_path)])
                 command.append(str(installer_py))

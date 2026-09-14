@@ -69,6 +69,7 @@ def close_runtime_mode(has_automation: bool, close_to_tray: bool, hide_taskbar_i
 class GuiCommandBridge(QObject):
     showRequested = Signal()
     importInfRequested = Signal(str)
+    libraryChanged = Signal(str)
 
 
 class MousePointerFluentWindow(FluentWindow):
@@ -433,6 +434,8 @@ class MousePointerFluentWindow(FluentWindow):
                         bridge.showRequested.emit()
                     elif payload.get("command") == "import_inf":
                         bridge.importInfRequested.emit(str(payload.get("path") or ""))
+                    elif payload.get("command") == "library_changed":
+                        bridge.libraryChanged.emit(str(payload.get("path") or ""))
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -514,6 +517,10 @@ class MousePointerFluentWindow(FluentWindow):
         page = self.switchPage.content
         if page is not None:
             page.onLibraryChanged(change)
+
+    def onExternalLibraryChanged(self, key: str) -> None:
+        self.schemePage.refreshSchemeIndex()
+        self.schemeLibraryEvents.publish("installed", key)
 
     def closeEvent(self, event):
         if self.exiting:
@@ -761,6 +768,7 @@ def run_app(backend, start_hidden: bool = False, import_inf_path: Path | None = 
     window.commandBridge = bridge
     bridge.showRequested.connect(window.openFromTray)
     bridge.importInfRequested.connect(window.importInfPath)
+    bridge.libraryChanged.connect(window.onExternalLibraryChanged)
     window.startCommandServer(bridge)
 
     def cleanup():

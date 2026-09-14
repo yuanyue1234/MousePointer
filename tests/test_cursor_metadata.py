@@ -390,6 +390,45 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_external_package_notification_refreshes_index_without_loading_editor(self) -> None:
+        window = mock.Mock()
+
+        MousePointerFluentWindow.onExternalLibraryChanged(window, "installed-key")
+
+        window.schemePage.refreshSchemeIndex.assert_called_once_with()
+        window.schemePage.loadScheme.assert_not_called()
+        window.schemeLibraryEvents.publish.assert_called_once_with("installed", "installed-key")
+
+    def test_legacy_import_scan_skips_existing_content_before_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            root = Path(tmp)
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(root / "storage")
+            existing = backend.SCHEME_LIBRARY / "existing"
+            existing.mkdir(parents=True)
+            (existing / "arrow.cur").write_bytes(b"same cursor")
+            backend.write_json_atomic(existing / "scheme.json", {
+                "name": "Existing",
+                "files": {"Arrow": "arrow.cur"},
+            })
+            legacy = root / "MouseCursorThemes"
+            duplicate = legacy / "duplicate"
+            unique = legacy / "unique"
+            duplicate.mkdir(parents=True)
+            unique.mkdir(parents=True)
+            (duplicate / "renamed.cur").write_bytes(b"same cursor")
+            (unique / "arrow.cur").write_bytes(b"new cursor")
+            page = SchemePage(backend)
+            try:
+                candidates, duplicates = page.legacyImportCandidates(legacy)
+                self.assertEqual(candidates, [unique])
+                self.assertEqual(duplicates, [duplicate])
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
     def test_automatic_apply_does_not_replace_the_scheme_being_edited(self) -> None:
         window = mock.Mock()
 
@@ -1323,7 +1362,11 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
     def test_generated_installer_embeds_inf_without_tkinter_dependency(self) -> None:
         source = backend.installer_source("Test Scheme", {"Arrow": "arrow.cur"}, 64, "install.inf")
         self.assertIn('INF_FILE_NAME = "install.inf"', source)
-        self.assertIn("shutil.copy2(inf_source, target_dir / INF_FILE_NAME)", source)
+        self.assertIn("from cursor_core.package_installer import PackageApplyError, install_cursor_package", source)
+        self.assertIn('register_only = "--register-only" in sys.argv', source)
+        self.assertIn("apply_scheme=not register_only", source)
+        self.assertNotIn("MouseCursorThemes", source)
+        self.assertNotIn("winreg", source)
         self.assertNotIn("tkinter", source)
 
 

@@ -64,6 +64,25 @@ function New-PackagePayload {
     if (-not $roleIconFiles -or $roleIconFiles.Count -eq 0) {
         throw "No role icon PNG files found for package payload."
     }
+
+    $packageCore = Join-Path $payloadAssets "package_core\cursor_core"
+    New-Item -ItemType Directory -Force -Path $packageCore | Out-Null
+    $coreFiles = @(
+        "__init__.py",
+        "cursors.py",
+        "exporter.py",
+        "package_installer.py",
+        "schemes.py",
+        "storage.py",
+        "windows.py"
+    )
+    foreach ($file in $coreFiles) {
+        $source = Join-Path $root "cursor_core\$file"
+        if (-not (Test-Path -LiteralPath $source)) {
+            throw "Missing theme installer core source: $source"
+        }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $packageCore $file) -Force
+    }
 }
 
 function Clear-ManagedReleaseOutputs {

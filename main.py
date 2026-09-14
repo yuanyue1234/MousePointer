@@ -32,6 +32,7 @@ from cursor_core import cursor_codec as core_cursor_codec
 from cursor_core import exporter as core_exporter
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
+from cursor_core import package_installer as core_package_installer
 from cursor_core import rendering as core_rendering
 from cursor_core import schemes as core_schemes
 from cursor_core import storage as core_storage
@@ -684,17 +685,17 @@ def installer_source(
 ) -> str:
     return f'''import ctypes
 import os
-import shutil
 import sys
 import traceback
-import winreg
 from datetime import datetime
 from pathlib import Path
 
+from cursor_core.package_installer import PackageApplyError, install_cursor_package
+
 THEME_NAME = {json.dumps(theme_name, ensure_ascii=False)}
-CURSOR_FILES = {json.dumps(files, ensure_ascii=False, indent=4)}
 CURSOR_SIZE_PIXELS = {json.dumps(cursor_size_pixels)}
 INF_FILE_NAME = {json.dumps(inf_file_name, ensure_ascii=False)}
+PACKAGE_MANIFEST = "mousepointer-package.json"
 
 
 def resource_path(relative):
@@ -705,85 +706,55 @@ def resource_path(relative):
 
 
 def log_error(exc):
-    log = Path(__file__).resolve().with_name("错误记录.txt")
+    root = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemeBuilder"
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / "错误记录.txt"
     with log.open("a", encoding="utf-8") as handle:
-        handle.write(f"\\n## {{datetime.now():%Y-%m-%d %H:%M:%S}} 安装失败\\n\\n```text\\n{{''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))}}\\n```\\n")
+        handle.write(f"\\n## {{datetime.now():%Y-%m-%d %H:%M:%S}} 方案安装失败\\n\\n```text\\n{{''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))}}\\n```\\n")
 
 
 def show_message(title, text, flags=0):
     ctypes.windll.user32.MessageBoxW(0, str(text), title, flags)
 
 
-def broadcast_settings_change(area):
-    message = ctypes.create_unicode_buffer(area)
-    result = ctypes.c_size_t()
-    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, ctypes.cast(message, ctypes.c_void_p), 0x0002, 1000, ctypes.byref(result))
-
-
-def apply_cursor_size(size):
-    if not size:
-        return
-    size = max(1, min(256, int(size)))
-    if size <= 32:
-        step = 1
-    elif size >= 256:
-        step = 15
-    else:
-        step = max(1, min(15, int(round((size - 32) / 16.0)) + 1))
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size)
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\\Microsoft\\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, step)
-    if not ctypes.windll.user32.SystemParametersInfoW(0x2029, 0, ctypes.c_void_p(size), 0x01 | 0x02):
-        raise ctypes.WinError(ctypes.windll.kernel32.GetLastError())
-    broadcast_settings_change("Control Panel\\\\Cursors")
-    broadcast_settings_change("SOFTWARE\\\\Microsoft\\\\Accessibility")
-
-
-def install():
-    target_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemes" / THEME_NAME
-    target_dir.mkdir(parents=True, exist_ok=True)
-    inf_source = resource_path(INF_FILE_NAME)
-    if inf_source.exists():
-        shutil.copy2(inf_source, target_dir / INF_FILE_NAME)
-    installed = {{}}
-    for reg_name, file_name in CURSOR_FILES.items():
-        src = resource_path("assets") / file_name
-        dst = target_dir / file_name
-        shutil.copy2(src, dst)
-        installed[reg_name] = str(dst)
-
-    apply_cursor_size(CURSOR_SIZE_PIXELS)
-    ctypes.windll.user32.SystemParametersInfoW(0x0057, 0, None, 0x01 | 0x02)
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, THEME_NAME)
-        winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 2)
-        if CURSOR_SIZE_PIXELS:
-            winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, int(CURSOR_SIZE_PIXELS))
-        for reg_name, file_path in installed.items():
-            winreg.SetValueEx(key, reg_name, 0, winreg.REG_EXPAND_SZ, file_path)
-
-    ctypes.windll.user32.SystemParametersInfoW(0x0057, 0, None, 0x01 | 0x02)
-    broadcast_settings_change("Control Panel\\\\Cursors")
-    return target_dir
-
-
 def main():
+    register_only = "--register-only" in sys.argv
+    quiet = "--quiet" in sys.argv
     try:
-        target = install()
+        result = install_cursor_package(
+            resource_path("."),
+            apply_scheme=not register_only,
+            notify_manager=True,
+        )
+    except PackageApplyError as exc:
+        log_error(exc)
+        if not quiet:
+            show_message(
+                "鼠标样式已入库，应用失败",
+                f"已加入资源库：{{exc.result.snapshot.name}}\\n位置：{{exc.result.snapshot.scheme_dir}}\\n\\n应用失败：{{exc.cause}}",
+                0x30,
+            )
+        raise SystemExit(2)
     except Exception as exc:
         log_error(exc)
-        show_message("鼠标样式安装失败", str(exc), 0x10)
-        raise
+        if not quiet:
+            show_message("鼠标样式安装失败", str(exc), 0x10)
+        raise SystemExit(1)
     else:
-        show_message("鼠标样式安装完成", f"已安装：{{THEME_NAME}}\\n文件位置：{{target}}", 0x40)
+        action = "已存在，已复用" if result.reused else "已加入资源库"
+        if quiet:
+            return
+        verb = "注册" if register_only else "应用"
+        show_message(
+            "鼠标样式安装完成",
+            f"{{action}}并{{verb}}：{{result.snapshot.name}}\\n位置：{{result.snapshot.scheme_dir}}",
+            0x40,
+        )
 
 
 if __name__ == "__main__":
     main()
 '''
-
-
 def find_python_with_pyinstaller() -> str:
     creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     if not IS_FROZEN:
@@ -2096,6 +2067,10 @@ def commit_prepared_scheme(
 
 def create_scheme(theme: str) -> core_schemes.SchemeSnapshot:
     return core_schemes.create_scheme(SCHEME_LIBRARY, theme, theme, ROLE_BY_REG)
+
+
+def register_cursor_package(package_root: Path) -> core_package_installer.PackageInstallResult:
+    return core_package_installer.register_cursor_package(package_root, SCHEME_LIBRARY, ROLE_BY_REG)
 
 
 def rename_scheme_display(
