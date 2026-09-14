@@ -905,3 +905,33 @@
 ### Git
 
 - T7 code commit: `20e05e2` (`fix: keep applied cursors independent of editable schemes`).
+
+## 2026-09-14 - v2.7 T8 Versioned Scheme Packages And Library Registration
+
+### Completed
+
+- Added a versioned `mousepointer-package.json` contract shared by ZIP and EXE exports. It records stable package identity, SHA-256 fingerprints, role files, extras, source associations, hotspot ratios and cursor size.
+- Added a stdlib-only package installer core that validates paths and fingerprints, honors the configured storage root, registers a content-addressed scheme before applying it, and uses the T7 Windows application transaction instead of a second registry implementation.
+- Made package registration idempotent and cross-process serialized. An intact package is reused; a stale package id attached to locally changed resources is rejected as a duplicate match and installed under a unique key.
+- Added partial-success handling: when Windows application fails, the scheme remains in the library and the installer reports that exact state. Generated installers provide hidden `--register-only --quiet` switches for non-destructive release verification.
+- Added an authenticated localhost `library_changed` command. A running GUI refreshes selectors/resources without loading another scheme into the editor.
+- Bundled the installer-core Python sources in the portable manager payload so a packaged, offline manager can continue generating standalone scheme EXEs.
+- Added an explicit old-library import tool for `%APPDATA%\MouseCursorThemes`; it scans only on demand, reports counts before import and skips schemes whose resource-content fingerprint already exists.
+- Hardened first-use scheme lock initialization after concurrent package tests exposed a zero-byte lock creation race.
+
+### Validation
+
+- Full compileall passed; full unittest discovery passed 103 tests in about 23 seconds.
+- Tests cover payload round-trip parity, content mutation, corrupt/missing fingerprints, configured storage roots, apply-failure retention, concurrent registration, ZIP round-trip, GUI refresh isolation and old-library content de-duplication.
+- Built a real one-file scheme installer with PyInstaller 6.19.0: 9,714,874 bytes, SHA-256 `182AB16D7286CCFF7567F8EF51A996F5875AE6E49CDF08A47E4B0A205804DC75`.
+- Ran that EXE in a clean isolated `APPDATA` without the manager present using `--register-only --quiet`. First run exited 0 and created `t8-smoke`; the second run exited 0, reused the same key and left exactly one scheme. The persisted manifest retained its hotspot, 48px size and content-addressed cursor.
+
+### Pending
+
+- T9 full manager/installer candidate build, cold/warm startup measurement, long-running resource/GDI checks, DPI/window/tray/shortcut/uninstall walkthrough and real registry apply/restore acceptance.
+- Win10 x64 coverage remains external to this Windows 11 host. Real cursor application for the final candidate is intentionally deferred until the protected restore walkthrough is ready.
+- T3 external filesystem watching and undo/redo history, plus the remaining T5 synchronous resource-card model cost, remain post-T9 follow-ups unless candidate evidence shows they block release.
+
+### Git
+
+- T8 code commit: `739c048` (`feat: register exported cursor packages in library`).

@@ -32,6 +32,9 @@
 - T7 is implemented in commit `20e05e2`: every system application stages content-addressed immutable cursor files in fixed APPDATA, writes a complete 17-role effective mapping, serializes callers with a real cross-process file lock, and publishes `current_applied.json` only after Windows refresh succeeds.
 - Cursor backup now captures size and protected copies of external cursor paths. Manual applies advance the restore point; automatic applies preserve it. Failed apply/restore rolls registry values back exactly and records `cursor_state_uncertain=true` if rollback itself fails.
 - Scheme deletion from either Scheme or Resource page moves the directory to same-volume `scheme_trash` and offers immediate Undo. Renaming changes the manifest display name and revision but keeps the directory key, so schedules remain valid. All scheme selectors display names while persisting stable keys.
+- T8 is implemented in commit `739c048`: ZIP and scheme EXE exports now share a versioned `mousepointer-package.json` payload containing content fingerprints, stable identity, role mapping, hotspots, extras, original-source associations and cursor size.
+- Standalone scheme installers register into the configured main resource library before applying through the same T7 Windows service. Reinstalling an intact package is idempotent; a locally modified copy is never mistaken for the original package. Registration is serialized across processes and application failure leaves the registered library copy intact.
+- A running manager receives a local authenticated `library_changed` command and refreshes the scheme/resource index without replacing the active editor draft. The Scheme toolbar also exposes an explicit old `%APPDATA%\MouseCursorThemes` import action that counts candidates and skips duplicate content before confirmation.
 
 ## Current Architecture
 
@@ -49,6 +52,7 @@
 - `cursor_core.storage`: JSON helpers, settings access, and scheme manifest helpers.
 - `cursor_core.importer`: archive safety validation, zip extraction, RAR/7z helpers, import package extraction, and resource filtering.
 - `cursor_core.exporter`: standard cursor INF generation and ZIP package writing shared by ZIP/EXE export flows.
+- `cursor_core.package_installer`: versioned package validation, fingerprint checking, idempotent library registration, configured-storage discovery, running-manager notification, and shared apply orchestration for exported scheme EXEs.
 - `cursor_core.preview`: transparent-content normalization, background removal, proportional cropping, and canvas fitting for static cursor previews.
 - `cursor_core.windows`: Windows cursor application, backup/restore, cursor size, broadcast refresh, file associations, and per-user Installed apps/App Paths registration.
 - `cursor_core.switching`: schedule loading, available scheme listing, timer/time/week next-switch text, timer sequence/random picking, and input-state scheme resolution.
@@ -77,7 +81,7 @@
 - `ui_pages.scheme_page.SchemePage` can still be constructed as `SchemePage(backend)`; optional helper callbacks default to the extracted UI helper modules.
 - Imported packages no longer require INF to become applicable schemes: recognizable `.cur/.ani` or image filenames and numbered files are mapped to roles, while unmatched files remain extras.
 - INF parsing supports BOM-aware UTF-16, UTF-8/ANSI Chinese encodings, localized `[Strings.*]`, continued lines, partial filename fallback, and `CopyFiles` source renames.
-- Custom schemes can export a ZIP containing `install.inf`, assets, and extras; generated installer EXEs embed the INF and copy it beside installed cursor files.
+- Custom schemes export ZIP/EXE payloads with the same manifest, `install.inf`, mapped assets, extras and retained original sources. The EXE contains only the small standard-library installer core and does not depend on an installed manager or development checkout.
 - GDI previews currently normalize all-zero alpha, but the 2.7 audit found an earlier correctness issue: `GetDIBits` is called while the bitmap is still selected and its result is unchecked. Correct capture, API signatures and mask/alpha handling must precede any transparency fallback; never conceal a failed read as a valid preview.
 - Resource-only imports remain excluded from automatic switching, but they are visible in the Scheme editor so users can assign extras to cursor roles and convert them into applicable schemes.
 - Automatic scheme discovery requires at least one existing mapped file. Resource-only, malformed and deleted schedule targets are ignored. Automatic application must not load a different scheme into the editor or overwrite an existing manual restore point.
