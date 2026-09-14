@@ -962,3 +962,34 @@
 ### Git
 
 - T3/T5 closure commit: `c63bd9d` (`perf: virtualize resources and reconcile editor state`).
+
+## 2026-09-14 - v2.7 T9 Candidate Packaging And Native Acceptance
+
+### Completed
+
+- Set `APP_VERSION` to 2.7.0 and hardened update downloads with streamed size/SHA-256 verification, `.part` staging and atomic replacement.
+- Changed the release workflow to create a draft, upload exactly the installer/portable/checksum assets, verify remote names and sizes, then publish without deleting an existing release.
+- Built one-file, one-dir ZIP and Inno installer packages from the same candidate. Public checksums use stable English asset names; the local manifest records all Chinese build names.
+- Fixed clean first launch treating the loading placeholder as a real scheme. Fixed silent setup launching a GUI and holding process-tree waits open. Added empty install-directory cleanup.
+- Added a documented `SetSystemCursor` fallback after real Windows 11 testing showed `SPI_SETCURSORS` returning false with no useful error. The fallback preloads all 17 files before mutation and old missing paths use Windows defaults.
+- Performed real install/overwrite/uninstall/reinstall, shortcut, Windows uninstall registry, close-to-tray/wake, system cursor apply and restore checks. Twelve real user manifests retained identical hashes across uninstall.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 113 tests in 23.380 seconds.
+- Final runtime checks passed for one-file, one-dir and installed builds.
+- Preview startup, 10 runs each: one-dir median 1.635s/P95 1.884s; one-file median 4.029s/P95 4.259s; no timeouts.
+- Actual 17-role apply used 17 immutable files; restore matched the original scheme metadata and all role content, leaving `cursor_state_uncertain=false`.
+- Final hashes: portable `C614D41A6DBC410DABDBFEA59AAF086D6B06AA7B116BBBDD809DC9ECE14E0C2F`; fast ZIP `C7A0492137AC6D8B81DE4D1B8B4480617DD168554C46D7B3B29EA50268287DB6`; installer `18E90778DDB53B895995B36545AB86B5AAF99DF37427D5245350813A6D52A506`.
+
+### Pending
+
+- Win10 x64 and physical 100/125/150/200% DPI/cross-monitor checks.
+- Clean VM export with no system Python, 60-second tray resource trace and a visible installer-wizard screenshot walkthrough.
+- GitHub tag/release publication and post-upload English-name download/hash verification. The workflow is prepared but no release was published in this stage.
+
+### Git
+
+- Release safety: `2e95264`.
+- First-launch/setup fixes: `f04ead8`, `afebafd`.
+- Windows cursor reload fallback: `451f292`.

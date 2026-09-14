@@ -123,3 +123,12 @@
 - v2.6.0 is the current public release on GitHub. Tag `v2.6.0` points to `37a02fe`, and release run `34623809873` uploaded `MousePointer_Installer.exe`, `MousePointer_Portable.exe`, and `SHA256SUMS.txt` successfully.
 - Python 3.14's bundled `icuuc.dll` exports version-suffixed ICU 78 symbols that are incompatible with Qt6Core's Windows ICU imports. The packager removes `icuuc.dll` and `icudt78.dll` from onedir output, and `scripts/pyi_rth_windows_icu.py` removes them before the PySide6 runtime hook in one-file extraction so Qt uses the compatible Windows system ICU. A successful `--runtime-check` alone cannot detect this class of Qt loading failure, so every release must also open a real main window.
 - WPF remains the recommended 3.0 shell experiment if lower memory and native Windows startup become release requirements. Port the UI first and preserve the current storage/manifest contracts; do not rewrite the working core and UI simultaneously.
+
+## 2026-09-14 - v2.7 Candidate Architecture And Release State
+
+- Version 2.7.0 is implemented on `codex/v2.7-editor-stability`. The application remains Python/PySide6; `cursor_core` owns storage, cursor formats, import/export, package installation, preview work and Windows transactions, while `ui_pages` owns Qt presentation/controllers.
+- Scheme editing, selected preview and applied system state are independent. Revisioned manifests, immutable editor snapshots, serial saves, bounded undo/redo and filesystem reconciliation prevent stale UI work from overwriting newer data.
+- Windows application never points at an editable scheme directory. All 17 roles are staged under content-addressed `applied_cursors`, missing roles use defaults, backups protect external files, and apply/restore use a per-user cross-process lock.
+- On this Windows 11 build, `SPI_SETCURSORS` returns false even when every cursor is loadable. The core now preloads all role files and falls back to documented `SetSystemCursor` IDs; stale legacy paths self-heal to Windows defaults.
+- The Inno installer is the production installation path. Silent install must not start an interactive GUI; normal install keeps the completion-page launch choice. Desktop and Start Menu each contain app and uninstall shortcuts, and uninstall removes only program state while preserving scheme storage.
+- Final candidate evidence is in `docs/validation/v2.7-release-report.md`. Win10 and physical multi-DPI checks remain release gates; do not describe them as passed.

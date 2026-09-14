@@ -97,6 +97,7 @@ jobs:
               "- Added responsive editor panes, undo/redo, virtualized resource cards, and external-library refresh.\n"
               "- Exported ZIP/EXE themes now share one verified payload; standalone EXEs register in the resource library before applying.\n"
               "- Applied cursors use immutable copies with transactional backup and rollback.\n\n"
+              "- Added a SetSystemCursor fallback for Windows builds that reject SPI_SETCURSORS reloads.\n\n"
               "- MousePointer_Installer.exe: Windows installer registered in Installed apps.\n"
               "- MousePointer_Portable.exe: single-file portable executable.\n"
               "- SHA256SUMS.txt: hashes for the two public executables.\n\n"

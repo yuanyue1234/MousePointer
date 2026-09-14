@@ -39,6 +39,15 @@
   </ol>
 </details>
 
+## Version 2.7 Highlights
+
+- File picking, external drops, and replacement-pool drops now share one lossless edit path with undo and redo.
+- CUR/ANI previews honor native hotspots, animation sequences, and frame timing used by Windows.
+- The resource library loads visible rows on demand; the editor has pinned selection and a resizable, expandable replacement pool.
+- Applying a scheme uses immutable cursor snapshots, complete backups, rollback, and a fallback when Windows rejects the regular cursor reload call.
+- Exported ZIP and EXE themes share one verified package format; a theme EXE registers in the library before applying.
+- The installer provides a standard wizard, progress, app/uninstall shortcuts, Windows registration, and size/SHA-256 verified updates.
+
 ## Features
 
 - **Scheme management**: create, rename, delete, import, and auto-save cursor schemes.
