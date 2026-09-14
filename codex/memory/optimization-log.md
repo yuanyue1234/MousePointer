@@ -1028,3 +1028,40 @@
 ### Git
 
 - Cursor-size and diagnostics fix: `0dfdc60` (`fix: stabilize cursor size updates`).
+
+## 2026-09-15 - v2.7 Native Cursor Handle Size Fix
+
+### Root Cause
+
+- The first cursor-size hotfix synchronized `CursorBaseSize`, Accessibility `CursorSize`, scheme manifests and worker ordering, but it only verified registry/state values. That was insufficient for custom cursor files.
+- `SPI_SETCURSORBASESIZE` updated the Windows setting while the current custom cursor handles remained at their previously loaded dimensions. Scheduled applies then called `LoadImageW` with `cx=0, cy=0`, so each CUR/ANI file was installed at its intrinsic size. This caused live updates to appear at the minimum and some scheduled schemes to jump to the maximum.
+
+### Completed
+
+- Added an explicit-size refresh contract to `cursor_core.windows`. Live resize, scheme apply, scheduled apply, restore and rollback now reload all 17 registry cursor files with the requested `LoadImageW` width/height before installing them through `SetSystemCursor`.
+- Preserved the existing preload-before-mutation behavior so missing or unreadable role files fail before any system role is replaced.
+- Added rollback to live resizing. A refresh failure restores the previous size and handles; a failed rollback records `cursor_state_uncertain=true` and logs the exact failure.
+- Kept the no-size compatibility path unchanged for legacy direct callers.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 120 tests in 22.682 seconds.
+- Real Windows handle inspection, not only registry inspection, produced: 32px request -> 32x32 Arrow handle; 48px -> 48x48; 80px -> 80x80; final restore -> 64x64.
+- The same `apply_library_scheme` entry used by timer/input/week switching applied `优香 Win7` at its saved 48px and produced a real 48x48 Arrow handle, then restored the original `流萤的鼠标指针` state at 64x64.
+- Rebuilt one-file, fast-start ZIP and Inno installer artifacts. One-file, onedir and installed `--runtime-check` all exited 0. Silent overwrite installation exited 0; Windows reports version 2.7.0 and the installed executable hash equals the rebuilt onedir executable hash.
+
+### Artifacts
+
+- Portable: 94,737,382 bytes; SHA-256 `54B02265BE179B3511DE59747CA7E7B9BA96C4C4017A388CF85A528387AF7306`.
+- Fast ZIP: 81,318,572 bytes; SHA-256 `871B1C80F199F116DFFF3D975DE2358122F592530C8D786FD1BD5326D7D8A626`.
+- Installer: 59,524,124 bytes; SHA-256 `68AE3B874C0F8214B85FAFCD65B4AC8976177924F8E37247058DFB31EF93FDCD`.
+- Installed/onedir executable: SHA-256 `8CEE274B92C61C84094EEF9BABF98F65665E0A99B55244D35B21565ABF037970`.
+
+### Pending
+
+- Win10 x64 and physical multi-DPI/cross-monitor verification remain external release gates.
+- GitHub tag/release publication remains separate from this local corrected candidate.
+
+### Git
+
+- Native handle sizing fix: `8d8d491` (`fix: resize installed cursors at apply time`).
