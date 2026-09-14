@@ -63,6 +63,58 @@ class WindowsCursorApplyTests(unittest.TestCase):
 
         fallback.assert_not_called()
 
+    def test_refresh_resizes_registry_cursors_when_size_is_explicit(self) -> None:
+        with (
+            mock.patch.object(windows, "_reload_cursors_with_spi", return_value=True),
+            mock.patch.object(windows, "_set_system_cursors_from_registry") as reload_sized,
+            mock.patch.object(windows, "broadcast_cursor_change"),
+            mock.patch.object(windows.ctypes, "windll") as windll,
+        ):
+            windll.user32.GetForegroundWindow.return_value = 0
+            windows.refresh_mouse_parameters(80)
+
+        reload_sized.assert_called_once_with(80)
+
+    def test_live_size_update_resizes_current_cursor_handles(self) -> None:
+        with (
+            mock.patch.object(windows, "cursor_apply_lock", return_value=_FakeKey()),
+            mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+            mock.patch.object(windows, "_apply_cursor_size_live", return_value=64) as apply_size,
+            mock.patch.object(windows, "refresh_mouse_parameters") as refresh,
+            mock.patch.object(windows, "_mark_cursor_state_uncertain") as mark_uncertain,
+            mock.patch.object(windows, "_update_applied_state_size") as update_state,
+        ):
+            windows.set_system_cursor_size(70)
+
+        apply_size.assert_called_once_with(70, write_cursor_key=True)
+        refresh.assert_called_once_with(64)
+        mark_uncertain.assert_called_once_with(False)
+        update_state.assert_called_once_with(64)
+
+    def test_live_size_failure_restores_previous_size_and_handles(self) -> None:
+        with (
+            mock.patch.object(windows, "cursor_apply_lock", return_value=_FakeKey()),
+            mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+            mock.patch.object(windows, "_apply_cursor_size_live", side_effect=[80, 48]) as apply_size,
+            mock.patch.object(
+                windows,
+                "refresh_mouse_parameters",
+                side_effect=[RuntimeError("resize failed"), None],
+            ) as refresh,
+            mock.patch.object(windows, "_mark_cursor_state_uncertain") as mark_uncertain,
+            mock.patch.object(windows, "_update_applied_state_size") as update_state,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "resize failed"):
+                windows.set_system_cursor_size(80)
+
+        self.assertEqual(
+            apply_size.call_args_list,
+            [mock.call(80, write_cursor_key=True), mock.call(48, write_cursor_key=True)],
+        )
+        self.assertEqual(refresh.call_args_list, [mock.call(80), mock.call(48)])
+        mark_uncertain.assert_called_once_with(False)
+        update_state.assert_not_called()
+
     def test_apply_uses_immutable_files_and_resets_unmapped_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -122,7 +174,7 @@ class WindowsCursorApplyTests(unittest.TestCase):
                 applied_state = json.loads(windows.APPLIED_STATE_FILE.read_text(encoding="utf-8"))
                 self.assertEqual(applied_state["theme"], "New")
                 self.assertEqual(Path(applied_state["files"]["Arrow"]).read_bytes(), b"incoming")
-                refresh.assert_called_once_with()
+                refresh.assert_called_once_with(48)
                 apply_size.assert_called_once_with(48, write_cursor_key=True)
 
     def test_apply_failure_rolls_registry_back_before_reporting_failure(self) -> None:

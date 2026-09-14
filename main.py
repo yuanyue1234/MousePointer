@@ -2279,9 +2279,9 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
     core_windows.apply_cursor_scheme(theme_name, cursor_files, backup=backup, cursor_size_pixels=cursor_size_pixels)
 
 
-def refresh_mouse_parameters() -> None:
+def refresh_mouse_parameters(cursor_size_pixels: int | None = None) -> None:
     _sync_windows_core()
-    core_windows.refresh_mouse_parameters()
+    core_windows.refresh_mouse_parameters(cursor_size_pixels)
 
 
 def MAKEINTRESOURCE(word: int) -> ctypes.c_void_p:

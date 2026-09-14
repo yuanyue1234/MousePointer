@@ -177,7 +177,21 @@ def _update_applied_state_size(pixels: int) -> None:
 
 def set_system_cursor_size(pixels: int) -> None:
     with cursor_apply_lock():
-        applied_size = _apply_cursor_size_live(pixels, write_cursor_key=True)
+        previous_size = get_current_cursor_size()
+        try:
+            applied_size = _apply_cursor_size_live(pixels, write_cursor_key=True)
+            refresh_mouse_parameters(applied_size)
+        except Exception:
+            try:
+                _apply_cursor_size_live(previous_size, write_cursor_key=True)
+                refresh_mouse_parameters(previous_size)
+                _mark_cursor_state_uncertain(False)
+            except Exception as rollback_error:
+                _mark_cursor_state_uncertain(True)
+                if _log_error:
+                    _log_error("实时调整鼠标大小失败且回滚未完成", rollback_error)
+            raise
+        _mark_cursor_state_uncertain(False)
         _update_applied_state_size(applied_size)
 
 
@@ -383,8 +397,6 @@ def restore_cursor_backup() -> None:
         data = json.loads(CURSOR_BACKUP_FILE.read_text(encoding="utf-8"))
         before = current_cursor_scheme_data()
         try:
-            _write_cursor_values(data.get("values", {}))
-            refresh_mouse_parameters()
             restored_values = data.get("values", {})
             restored_files = {
                 role.reg_name: str(restored_values.get(role.reg_name, {}).get("value", "") or "")
@@ -397,17 +409,19 @@ def restore_cursor_backup() -> None:
                 )
             except (TypeError, ValueError):
                 restored_size = get_current_cursor_size()
+            _write_cursor_values(restored_values)
             _apply_cursor_size_live(restored_size, write_cursor_key=True)
+            refresh_mouse_parameters(restored_size)
             restored_name = str(restored_values.get("", {}).get("value", "") or "")
             _write_applied_state(restored_name, restored_files, restored_size, restored=True)
         except Exception:
             try:
                 _write_cursor_values(before.get("values", {}))
-                refresh_mouse_parameters()
                 rollback_size = normalize_cursor_size(
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
                 _apply_cursor_size_live(rollback_size, write_cursor_key=True)
+                refresh_mouse_parameters(rollback_size)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
@@ -456,17 +470,17 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
                 winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size_to_apply)
                 for role in CURSOR_ROLES:
                     winreg.SetValueEx(key, role.reg_name, 0, winreg.REG_EXPAND_SZ, effective_files[role.reg_name])
-            refresh_mouse_parameters()
             _apply_cursor_size_live(size_to_apply, write_cursor_key=True)
+            refresh_mouse_parameters(size_to_apply)
             _write_applied_state(theme_name, effective_files, size_to_apply)
         except Exception:
             try:
                 _write_cursor_values(before.get("values", {}))
-                refresh_mouse_parameters()
                 rollback_size = normalize_cursor_size(
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
                 _apply_cursor_size_live(rollback_size, write_cursor_key=True)
+                refresh_mouse_parameters(rollback_size)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
@@ -495,7 +509,7 @@ def _reload_cursors_with_spi() -> bool:
     return bool(system_parameters_info(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILES | SPIF_SENDWININICHANGE))
 
 
-def _set_system_cursors_from_registry() -> None:
+def _set_system_cursors_from_registry(cursor_size_pixels: int | None = None) -> None:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     load_image = user32.LoadImageW
     load_image.argtypes = [
@@ -515,6 +529,7 @@ def _set_system_cursors_from_registry() -> None:
     destroy_cursor.restype = ctypes.wintypes.BOOL
     IMAGE_CURSOR = 2
     LR_LOADFROMFILE = 0x0010
+    target_size = normalize_cursor_size(cursor_size_pixels) if cursor_size_pixels is not None else 0
     loaded: list[tuple[str, int, int]] = []
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_QUERY_VALUE) as key:
         for role in CURSOR_ROLES:
@@ -532,7 +547,7 @@ def _set_system_cursors_from_registry() -> None:
                     destroy_cursor(handle)
                 raise FileNotFoundError(f"无法刷新鼠标指针，文件不存在：{path}")
             ctypes.set_last_error(0)
-            handle = load_image(None, str(path), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE)
+            handle = load_image(None, str(path), IMAGE_CURSOR, target_size, target_size, LR_LOADFROMFILE)
             if not handle:
                 error = ctypes.get_last_error()
                 for _reg_name, loaded_handle, _cursor_id in loaded:
@@ -550,9 +565,12 @@ def _set_system_cursors_from_registry() -> None:
         raise OSError(error, f"Windows 无法替换系统鼠标角色：{reg_name}")
 
 
-def refresh_mouse_parameters() -> None:
+def refresh_mouse_parameters(cursor_size_pixels: int | None = None) -> None:
     user32 = ctypes.windll.user32
-    if not _reload_cursors_with_spi():
+    spi_reloaded = _reload_cursors_with_spi()
+    if cursor_size_pixels is not None:
+        _set_system_cursors_from_registry(cursor_size_pixels)
+    elif not spi_reloaded:
         _set_system_cursors_from_registry()
     IDC_ARROW = 32512
     IMAGE_CURSOR = 2
