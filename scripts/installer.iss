@@ -72,7 +72,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppEx
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "--installed-first-run"; Description: "启动 {#AppName}"; Flags: postinstall nowait skipifsilent
-Filename: "{app}\{#AppExeName}"; Parameters: "--installed-first-run"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{app}\{#AppExeName}"; Parameters: "--prepare-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "PrepareMousePointerUninstall"

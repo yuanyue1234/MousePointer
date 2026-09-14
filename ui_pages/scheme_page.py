@@ -87,6 +87,9 @@ from .scheme_widgets import (
     role_icon_path,
 )
 
+LOADING_SCHEME_LABEL = "正在加载方案..."
+
+
 class SchemePage(QWidget):
     def __init__(
         self,
@@ -551,7 +554,9 @@ class SchemePage(QWidget):
         self.sizePlusButton.clicked.connect(lambda: self.changeSizeLevel(1))
         self.liveSizeSwitch.checkedChanged.connect(self.onLiveSizeChanged)
         self.onSizeChanged(self.sizeLevel)
-        self.schemeBox.addItem("正在加载方案...")
+        blocked = self.schemeBox.blockSignals(True)
+        self.schemeBox.addItem(LOADING_SCHEME_LABEL)
+        self.schemeBox.blockSignals(blocked)
         self.updateRuntimeInfo()
         self.updateFirstRunState()
         self.updateHistoryActions()
@@ -926,12 +931,15 @@ class SchemePage(QWidget):
         self.schemeBox.setCurrentText(name)
 
     def onSchemeSelected(self, name: str) -> None:
-        self.syncSchemePicker(name.strip())
+        name = name.strip()
+        if not name or name == LOADING_SCHEME_LABEL:
+            return
+        self.syncSchemePicker(name)
         self.loadScheme(name)
 
     def currentSchemeDir(self) -> Path | None:
         name = self.schemeBox.currentText().strip()
-        if not name:
+        if not name or name == LOADING_SCHEME_LABEL:
             return None
         return self.backend.SCHEME_LIBRARY / self.backend.sanitize_name(name)
 
@@ -942,7 +950,7 @@ class SchemePage(QWidget):
     def refreshSchemes(self):
         self.invalidateSchemeCache()
         current = self.schemeBox.currentText().strip()
-        if current == "正在加载方案...":
+        if current == LOADING_SCHEME_LABEL:
             current = ""
         names = self.schemeNames(include_resource_only=True)
         target = current if current in names else self.newestSchemeName(names)
@@ -992,7 +1000,7 @@ class SchemePage(QWidget):
         self.updateFirstRunState()
 
     def loadScheme(self, name: str):
-        if not name:
+        if not name or name.strip() == LOADING_SCHEME_LABEL:
             return
         self.syncSchemePicker(name)
         self.loadingScheme = True
@@ -1035,7 +1043,7 @@ class SchemePage(QWidget):
         self.updateFirstRunState()
 
     def buildDisabledReason(self) -> str:
-        if not self.schemeBox.currentText().strip():
+        if self.schemeBox.currentText().strip() in {"", LOADING_SCHEME_LABEL}:
             return "请先导入或新建一个可应用方案。"
         error = self.validate()
         if error:

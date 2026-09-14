@@ -744,6 +744,8 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertIn("{autodesktop}", installer_script)
         self.assertIn('Name: "{autodesktop}\\卸载 {#AppName}"', installer_script)
         self.assertIn("--prepare-uninstall", installer_script)
+        self.assertIn("postinstall nowait skipifsilent", installer_script)
+        self.assertNotIn("Check: WizardSilent", installer_script)
         self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)
         self.assertIn('"draft": True', workflow)
@@ -816,6 +818,24 @@ class CursorMetadataTests(unittest.TestCase):
                 self.assertEqual(page.currentSchemeName.text(), "Newest")
             finally:
                 page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_page_loading_placeholder_never_loads_as_a_scheme(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            try:
+                with mock.patch.object(backend, "load_scheme_snapshot") as load_snapshot:
+                    page = SchemePage(backend)
+                    try:
+                        load_snapshot.assert_not_called()
+                        self.assertIsNone(page.currentSchemeDir())
+                        self.assertEqual(page.buildDisabledReason(), "请先导入或新建一个可应用方案。")
+                    finally:
+                        page.previewController.close()
+                        page.deleteLater()
+            finally:
                 backend.apply_storage_root(old_root)
 
     def test_resource_page_is_grid_only_and_switch_page_has_no_save_status(self) -> None:
