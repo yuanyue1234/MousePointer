@@ -930,8 +930,35 @@
 
 - T9 full manager/installer candidate build, cold/warm startup measurement, long-running resource/GDI checks, DPI/window/tray/shortcut/uninstall walkthrough and real registry apply/restore acceptance.
 - Win10 x64 coverage remains external to this Windows 11 host. Real cursor application for the final candidate is intentionally deferred until the protected restore walkthrough is ready.
-- T3 external filesystem watching and undo/redo history, plus the remaining T5 synchronous resource-card model cost, remain post-T9 follow-ups unless candidate evidence shows they block release.
+- T3 external watching/history and the T5 synchronous resource-card cost were the next blockers and are resolved in the following stage.
 
 ### Git
 
 - T8 code commit: `739c048` (`feat: register exported cursor packages in library`).
+
+## 2026-09-14 - v2.7 T3/T5 Closure: History, External Reconciliation And Virtual Resources
+
+### Completed
+
+- Added bounded, immutable editor history for role assignments, replacement-pool contents, hotspot overrides and original-source associations. Replacement, unassignment, pool deletion/clear and hotspot edits support icon-button plus `Ctrl+Z`/`Ctrl+Y` undo/redo and continue through the serial save controller.
+- Added `QFileSystemWatcher` reconciliation for the scheme root and manifests. It hashes only after a filesystem event, re-registers manifest paths after atomic replacement, updates known internal names incrementally and never polls the full library on a timer.
+- Replaced resource-card QWidget construction with `QListView + QAbstractListModel + QStyledItemDelegate`. Metadata streams from one cancellable worker; model mutation and QPixmap creation stay on the GUI thread; only visible rows request the existing bounded composite preview cache.
+- Cached applicable and complete scheme indexes as one generation, removed repeated resource-only scans and reused sorted order. The top recent picker is capped at 24 buttons while the hidden compatibility selector and resource model retain every scheme.
+- Resize now changes view geometry without rebuilding the library or rewriting schemes. Scroll restoration waits for metadata population after a library refresh.
+
+### Validation
+
+- Full compileall and unittest discovery passed 106 tests in 28.049 seconds.
+- Added UI regressions for combined role/pool/hotspot undo/redo, undo after clearing the pool, atomic manifest replacement twice, model/delegate resource cards and external refresh isolation.
+- Actual 11-visible-scheme library: resource `render()` returned in 0.47ms; metadata/preview loading GUI heartbeat P95 28.07ms, max 111.63ms; first visible preview completed while offscreen and only visible rows decoded.
+- Generated 1,000-scheme test library: scheme index plus initial editor load 1,686.08ms; quick picker 24 buttons; resource render 0.42ms; 1,000 model rows streamed in 1,579.18ms; loading heartbeat P95 18.73ms, max 53.44ms; zero per-card `CursorPreview` widgets.
+- Offscreen 1280x800 screenshot `mouse-v27-resource-delegate.png` showed three columns, two complete visible rows, up to 20 real cursor thumbnails per loaded card and placeholders only for pending visible work. Offscreen Chinese glyph boxes remain an environment limitation, not a packaged-font result.
+
+### Pending
+
+- T9 final candidate packaging, installed/portable real-window launch, startup series, tray/shortcut/uninstall walkthrough, Windows cursor apply/restore and release report.
+- Win10 x64, 100/125/150/200% real DPI and clean-machine offline export remain external/manual gates. The 1,000-scheme initial index is intentionally complete but still takes about 1.7 seconds; it no longer blocks resource scrolling after the shell is populated.
+
+### Git
+
+- T3/T5 closure commit: `c63bd9d` (`perf: virtualize resources and reconcile editor state`).
