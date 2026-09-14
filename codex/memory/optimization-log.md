@@ -972,6 +972,7 @@
 - Built one-file, one-dir ZIP and Inno installer packages from the same candidate. Public checksums use stable English asset names; the local manifest records all Chinese build names.
 - Fixed clean first launch treating the loading placeholder as a real scheme. Fixed silent setup launching a GUI and holding process-tree waits open. Added empty install-directory cleanup.
 - Added a documented `SetSystemCursor` fallback after real Windows 11 testing showed `SPI_SETCURSORS` returning false with no useful error. The fallback preloads all 17 files before mutation and old missing paths use Windows defaults.
+- Made startup diagnostics opt-in and moved them out of the error log. Normal production launches no longer append two false error sections; the benchmark script enables the dedicated diagnostics file explicitly.
 - Performed real install/overwrite/uninstall/reinstall, shortcut, Windows uninstall registry, close-to-tray/wake, system cursor apply and restore checks. Twelve real user manifests retained identical hashes across uninstall.
 
 ### Validation
@@ -993,3 +994,37 @@
 - Release safety: `2e95264`.
 - First-launch/setup fixes: `f04ead8`, `afebafd`.
 - Windows cursor reload fallback: `451f292`.
+
+## 2026-09-14 - v2.7 Cursor Size Hotfix And Rebuild
+
+### Completed
+
+- Fixed live-size requests racing in independent daemon threads. The Scheme page now runs one coalescing worker, serializes with scheme application and guarantees that the latest selected level is the final applied value.
+- Removed the registry-only early return, typed the undocumented `SPI_SETCURSORBASESIZE` call explicitly, and synchronized `CursorBaseSize`, Accessibility `CursorSize` and `current_applied.json`.
+- Made scheme apply, restore and rollback use the same validated 32-256px/16px-step contract. Invalid manifest sizes are rejected instead of being clamped silently to the maximum.
+- Persisted `cursor_size_pixels` from editor saves. Automatic, timer, input and weekday switching now apply the saved size; legacy manifests without a size preserve the current system value.
+- Loaded saved size into the editor without changing Windows merely by selecting a scheme. Size edits auto-save only when a real scheme exists.
+- Replaced the cursor-focus action's pushpin icon with the existing Fluent asterisk/crosshair icon.
+- Kept startup profiling out of the production error log: it now requires `MOUSEPOINTER_STARTUP_DIAGNOSTICS=1` and writes `startup-diagnostics.md`.
+
+### Validation
+
+- Full compileall and unittest discovery passed 117 tests in 18.488 seconds.
+- Added regressions for saved-size propagation into automatic apply, legacy no-size behavior, supported-size normalization, editor persistence and latest-request-wins concurrency.
+- Actual Windows 11 size round trip passed at 48px/level 2 and 80px/level 4, then restored 64px/level 3. The current-scheme automatic apply path retained 64px instead of jumping to maximum.
+- Rebuilt all three release artifacts from commit `0dfdc60`; one-file and one-dir runtime checks passed. Silent installer overwrite exited 0, registered 2.7.0, and the installed executable hash matches the rebuilt one-dir executable.
+
+### Artifacts
+
+- Portable: 94,737,772 bytes; SHA-256 `7C8BD9BB61E715EC7C25CA245D5AB5138CA5BB563FF31629C6DFCFD00D888B39`.
+- Fast ZIP: 81,319,879 bytes; SHA-256 `6FC62F1D6F2874F9D463DFCBD3C078CDF32B96CFFBFC7D6FB6E907F333BBE838`.
+- Installer: 59,519,142 bytes; SHA-256 `9D8A34AD1E681E96F5928AF39A8DD92EDA52EC4FFB78E54E583BE6DEA7B960AC`.
+
+### Pending
+
+- Win10 x64 and physical multi-DPI/cross-monitor size verification remain external release gates.
+- GitHub tag/release publication remains intentionally separate from the local candidate rebuild.
+
+### Git
+
+- Cursor-size and diagnostics fix: `0dfdc60` (`fix: stabilize cursor size updates`).
