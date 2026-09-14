@@ -27,6 +27,25 @@ APPLIED_STATE_FILE = APP_DATA / "current_applied.json"
 CUR_FILE_PROG_ID = "MousePointer.CursorFile"
 ANI_FILE_PROG_ID = "MousePointer.AnimatedCursorFile"
 INF_FILE_PROG_ID = "MousePointer.CursorSchemeInf"
+SYSTEM_CURSOR_IDS = {
+    "Arrow": 32512,
+    "IBeam": 32513,
+    "Wait": 32514,
+    "Crosshair": 32515,
+    "UpArrow": 32516,
+    "NWPen": 32631,
+    "SizeNWSE": 32642,
+    "SizeNESW": 32643,
+    "SizeWE": 32644,
+    "SizeNS": 32645,
+    "SizeAll": 32646,
+    "No": 32648,
+    "Hand": 32649,
+    "AppStarting": 32650,
+    "Help": 32651,
+    "Pin": 32671,
+    "Person": 32672,
+}
 UNINSTALL_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MouseCursorPointerManager"
 APP_PATHS_REGISTRY_ROOT = r"Software\Microsoft\Windows\CurrentVersion\App Paths"
 _update_setting: Callable[[str, str], None] | None = None
@@ -244,6 +263,11 @@ def _stable_scheme_data(data: dict) -> dict:
         if source and source.is_file():
             item["original_value"] = value
             item["value"] = str(_stable_cursor_copy(source))
+        else:
+            default = default_cursor_path(role)
+            if default:
+                item["original_value"] = value
+                item["value"] = str(default)
     return stable
 
 
@@ -393,13 +417,82 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
         _update_cursor_state_setting("current_applied_root", str(APPLIED_CURSOR_ROOT / "files"))
 
 
-def refresh_mouse_parameters() -> None:
-    user32 = ctypes.windll.user32
+def _reload_cursors_with_spi() -> bool:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
     SPI_SETCURSORS = 0x0057
     SPIF_UPDATEINIFILES = 0x01
     SPIF_SENDWININICHANGE = 0x02
-    if not user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILES | SPIF_SENDWININICHANGE):
-        raise ctypes.WinError(ctypes.windll.kernel32.GetLastError())
+    system_parameters_info = user32.SystemParametersInfoW
+    system_parameters_info.argtypes = [
+        ctypes.wintypes.UINT,
+        ctypes.wintypes.UINT,
+        ctypes.wintypes.LPVOID,
+        ctypes.wintypes.UINT,
+    ]
+    system_parameters_info.restype = ctypes.wintypes.BOOL
+    ctypes.set_last_error(0)
+    return bool(system_parameters_info(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILES | SPIF_SENDWININICHANGE))
+
+
+def _set_system_cursors_from_registry() -> None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    load_image = user32.LoadImageW
+    load_image.argtypes = [
+        ctypes.wintypes.HINSTANCE,
+        ctypes.wintypes.LPCWSTR,
+        ctypes.wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.wintypes.UINT,
+    ]
+    load_image.restype = ctypes.wintypes.HANDLE
+    set_system_cursor = user32.SetSystemCursor
+    set_system_cursor.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD]
+    set_system_cursor.restype = ctypes.wintypes.BOOL
+    destroy_cursor = user32.DestroyCursor
+    destroy_cursor.argtypes = [ctypes.wintypes.HANDLE]
+    destroy_cursor.restype = ctypes.wintypes.BOOL
+    IMAGE_CURSOR = 2
+    LR_LOADFROMFILE = 0x0010
+    loaded: list[tuple[str, int, int]] = []
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_QUERY_VALUE) as key:
+        for role in CURSOR_ROLES:
+            try:
+                raw_path, _kind = winreg.QueryValueEx(key, role.reg_name)
+            except FileNotFoundError:
+                default = default_cursor_path(role)
+                raw_path = str(default) if default else ""
+            path = Path(os.path.expandvars(str(raw_path or "")))
+            if not path.is_file():
+                default = default_cursor_path(role)
+                path = default if default else path
+            if not path.is_file():
+                for _reg_name, handle, _cursor_id in loaded:
+                    destroy_cursor(handle)
+                raise FileNotFoundError(f"无法刷新鼠标指针，文件不存在：{path}")
+            ctypes.set_last_error(0)
+            handle = load_image(None, str(path), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE)
+            if not handle:
+                error = ctypes.get_last_error()
+                for _reg_name, loaded_handle, _cursor_id in loaded:
+                    destroy_cursor(loaded_handle)
+                raise OSError(error, f"Windows 无法载入鼠标指针：{path}")
+            loaded.append((role.reg_name, int(handle), SYSTEM_CURSOR_IDS[role.reg_name]))
+
+    for index, (reg_name, handle, cursor_id) in enumerate(loaded):
+        ctypes.set_last_error(0)
+        if set_system_cursor(handle, cursor_id):
+            continue
+        error = ctypes.get_last_error()
+        for _remaining_name, remaining_handle, _remaining_id in loaded[index:]:
+            destroy_cursor(remaining_handle)
+        raise OSError(error, f"Windows 无法替换系统鼠标角色：{reg_name}")
+
+
+def refresh_mouse_parameters() -> None:
+    user32 = ctypes.windll.user32
+    if not _reload_cursors_with_spi():
+        _set_system_cursors_from_registry()
     IDC_ARROW = 32512
     IMAGE_CURSOR = 2
     LR_SHARED = 0x8000

@@ -18,6 +18,51 @@ class _FakeKey:
 
 
 class WindowsCursorApplyTests(unittest.TestCase):
+    def test_system_cursor_fallback_covers_every_managed_role(self) -> None:
+        self.assertEqual(set(windows.SYSTEM_CURSOR_IDS), {role.reg_name for role in windows.CURSOR_ROLES})
+
+    def test_backup_replaces_a_stale_cursor_path_with_the_windows_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing.cur"
+            default = root / "default.cur"
+            default.write_bytes(b"default")
+            data = {
+                "values": {
+                    "Arrow": {"value": str(missing), "type": windows.winreg.REG_EXPAND_SZ},
+                },
+            }
+            with mock.patch.object(windows, "default_cursor_path", return_value=default):
+                stable = windows._stable_scheme_data(data)
+
+            self.assertEqual(stable["values"]["Arrow"]["original_value"], str(missing))
+            self.assertEqual(stable["values"]["Arrow"]["value"], str(default))
+
+    def test_refresh_falls_back_to_set_system_cursor_when_spi_rejects_reload(self) -> None:
+        with (
+            mock.patch.object(windows, "_reload_cursors_with_spi", return_value=False),
+            mock.patch.object(windows, "_set_system_cursors_from_registry") as fallback,
+            mock.patch.object(windows, "broadcast_cursor_change") as broadcast,
+            mock.patch.object(windows.ctypes, "windll") as windll,
+        ):
+            windll.user32.GetForegroundWindow.return_value = 0
+            windows.refresh_mouse_parameters()
+
+        fallback.assert_called_once_with()
+        broadcast.assert_called_once_with()
+
+    def test_refresh_keeps_native_reload_when_spi_succeeds(self) -> None:
+        with (
+            mock.patch.object(windows, "_reload_cursors_with_spi", return_value=True),
+            mock.patch.object(windows, "_set_system_cursors_from_registry") as fallback,
+            mock.patch.object(windows, "broadcast_cursor_change"),
+            mock.patch.object(windows.ctypes, "windll") as windll,
+        ):
+            windll.user32.GetForegroundWindow.return_value = 0
+            windows.refresh_mouse_parameters()
+
+        fallback.assert_not_called()
+
     def test_apply_uses_immutable_files_and_resets_unmapped_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
