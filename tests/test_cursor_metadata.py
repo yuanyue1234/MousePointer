@@ -746,6 +746,7 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertIn("--prepare-uninstall", installer_script)
         self.assertIn("postinstall nowait skipifsilent", installer_script)
         self.assertNotIn("Check: WizardSilent", installer_script)
+        self.assertIn('Type: dirifempty; Name: "{app}"', installer_script)
         self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)
         self.assertIn('"draft": True', workflow)

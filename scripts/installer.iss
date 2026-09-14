@@ -59,6 +59,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "{#SourceExeName}"; Flags:
 [InstallDelete]
 Type: files; Name: "{app}\卸载鼠标指针配置管理器.exe"
 
+[UninstallDelete]
+Type: dirifempty; Name: "{app}"
+
 [Icons]
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\卸载 {#AppName}"; Filename: "{uninstallexe}"
