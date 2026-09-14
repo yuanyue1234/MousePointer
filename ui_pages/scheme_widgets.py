@@ -639,7 +639,7 @@ class CursorRow(QWidget):
         self.fileButton.setToolTip("选择鼠标指针文件")
         self.fileButton.setAccessibleName(f"为{role.label}选择文件")
         self.hotspotButton = ToolButton()
-        self.hotspotButton.setIcon(FIF.PIN)
+        self.hotspotButton.setIcon(FIF.ASTERISK)
         self.hotspotButton.setFixedSize(32, 32)
         self.hotspotButton.setToolTip("设置鼠标焦点")
         self.hotspotButton.setAccessibleName(f"设置{role.label}焦点")

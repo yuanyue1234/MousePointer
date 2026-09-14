@@ -157,6 +157,9 @@ class SchemePage(QWidget):
         self.recordImportFilters = False
         self.currentTaskCancel: threading.Event | None = None
         self.taskRunning = False
+        self._sizeApplyLock = threading.Lock()
+        self._pendingCursorSize: int | None = None
+        self._sizeApplyWorkerRunning = False
         self.animationTimer = QTimer(self)
         self.animationTimer.timeout.connect(self.nextAnimationFrame)
         self.sizeApplyTimer = QTimer(self)
@@ -1025,6 +1028,9 @@ class SchemePage(QWidget):
                 self.resourceKey(scheme_dir / generated): scheme_dir / source
                 for generated, source in snapshot.source_files.items()
             }
+            saved_size = manifest.get("cursor_size_pixels")
+            if saved_size is not None:
+                self.setSizeLevel(self.backend.pixels_to_size_level(saved_size), apply_live=False)
             self.resetEditorHistory()
             for reg, row in self.rows.items():
                 row.setPath(self.selected.get(reg))
@@ -1615,7 +1621,7 @@ class SchemePage(QWidget):
         super().resizeEvent(event)
         self.applyResponsiveLayout()
 
-    def onSizeChanged(self, value: int):
+    def setSizeLevel(self, value: int, *, apply_live: bool) -> None:
         self.sizeLevel = max(1, min(15, int(value)))
         pixels = self.backend.size_level_to_pixels(self.sizeLevel)
         self.sizeText.setText(f"{self.sizeLevel} / {pixels}px")
@@ -1625,25 +1631,50 @@ class SchemePage(QWidget):
             self.sizeMinusButton.setEnabled(self.sizeLevel > 1)
         if hasattr(self, "sizePlusButton"):
             self.sizePlusButton.setEnabled(self.sizeLevel < 15)
-        if getattr(self, "liveSizeSwitch", None) and self.liveSizeSwitch.isChecked():
+        if apply_live and getattr(self, "liveSizeSwitch", None) and self.liveSizeSwitch.isChecked():
             self.sizeApplyTimer.start(120)
         self.updateLargePreview(self.current_preview)
+
+    def onSizeChanged(self, value: int):
+        self.setSizeLevel(value, apply_live=True)
 
     def onLiveSizeChanged(self, checked: bool):
         if checked:
             self.sizeApplyTimer.start(0)
+            return
+        self.sizeApplyTimer.stop()
+        with self._sizeApplyLock:
+            self._pendingCursorSize = None
 
     def changeSizeLevel(self, delta: int):
         self.onSizeChanged(self.sizeLevel + delta)
+        scheme_dir = self.currentSchemeDir()
+        if scheme_dir is not None and (scheme_dir / "scheme.json").is_file():
+            self.autoSaveCurrentScheme()
 
     def applyCurrentCursorSize(self) -> None:
         pixels = self.backend.size_level_to_pixels(self.sizeLevel)
 
+        with self._sizeApplyLock:
+            self._pendingCursorSize = pixels
+            if self._sizeApplyWorkerRunning:
+                return
+            self._sizeApplyWorkerRunning = True
+
         def work():
-            try:
-                self.backend.set_system_cursor_size(pixels)
-            except Exception as exc:
-                self.backend.log_error("Fluent 实时调整鼠标大小失败", exc)
+            while True:
+                with self._sizeApplyLock:
+                    target = self._pendingCursorSize
+                    self._pendingCursorSize = None
+                if target is not None:
+                    try:
+                        self.backend.set_system_cursor_size(target)
+                    except Exception as exc:
+                        self.backend.log_error("Fluent 实时调整鼠标大小失败", exc)
+                with self._sizeApplyLock:
+                    if self._pendingCursorSize is None:
+                        self._sizeApplyWorkerRunning = False
+                        return
 
         threading.Thread(target=work, daemon=True).start()
 

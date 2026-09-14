@@ -162,10 +162,12 @@ def startup_timing_mark(name: str) -> None:
 def startup_timing_flush() -> None:
     if "_start" not in _STARTUP_TIMING:
         return
+    if os.environ.get("MOUSEPOINTER_STARTUP_DIAGNOSTICS", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return
     startup_timing_mark("startup.total")
-    ERROR_LOG.parent.mkdir(parents=True, exist_ok=True)
-    rotate_error_log()
-    with ERROR_LOG.open("a", encoding="utf-8") as handle:
+    diagnostics_log = APP_DATA / "startup-diagnostics.md"
+    diagnostics_log.parent.mkdir(parents=True, exist_ok=True)
+    with diagnostics_log.open("a", encoding="utf-8") as handle:
         handle.write(f"\n## {datetime.now():%Y-%m-%d %H:%M:%S} startup.diagnostics\n\n```text\n")
         for key, value in sorted(((k, v) for k, v in _STARTUP_TIMING.items() if k != "_start"), key=lambda item: item[1]):
             handle.write(f"{key}={value:.3f}s\n")
@@ -1844,10 +1846,14 @@ def current_input_state(timeout_ms: int = 15) -> str:
 
 def apply_library_scheme(theme: str, *, backup: bool = False) -> None:
     snapshot = load_scheme_snapshot(theme)
+    cursor_size = snapshot.manifest.get("cursor_size_pixels")
+    options = {"backup": backup}
+    if cursor_size is not None:
+        options["cursor_size_pixels"] = cursor_size
     apply_refreshed_cursor_scheme(
         snapshot.name,
         {reg_name: str(snapshot.scheme_dir / name) for reg_name, name in snapshot.files.items()},
-        backup=backup,
+        **options,
     )
 
 

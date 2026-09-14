@@ -146,6 +146,15 @@ def _snapshot_from_manifest(key: str, scheme_dir: Path, manifest: dict, role_by_
     name_value = manifest.get("name", key)
     if not isinstance(name_value, str) or not name_value.strip():
         raise SchemeManifestError("方案显示名称不能为空")
+    if manifest.get("cursor_size_pixels") is not None:
+        cursor_size = manifest["cursor_size_pixels"]
+        if (
+            isinstance(cursor_size, bool)
+            or not isinstance(cursor_size, int)
+            or not 32 <= cursor_size <= 256
+            or (cursor_size - 32) % 16 != 0
+        ):
+            raise SchemeManifestError("方案 cursor_size_pixels 必须是 32 到 256 之间、步进为 16 的整数")
     revision = _revision(manifest)
     normalized = copy.deepcopy(manifest)
     normalized["files"] = files

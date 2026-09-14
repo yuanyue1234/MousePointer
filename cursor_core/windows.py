@@ -46,6 +46,10 @@ SYSTEM_CURSOR_IDS = {
     "Pin": 32671,
     "Person": 32672,
 }
+MIN_CURSOR_SIZE = 32
+MAX_CURSOR_SIZE = 256
+CURSOR_SIZE_STEP = 16
+DEFAULT_CURSOR_SIZE = 48
 UNINSTALL_REGISTRY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MouseCursorPointerManager"
 APP_PATHS_REGISTRY_ROOT = r"Software\Microsoft\Windows\CurrentVersion\App Paths"
 _update_setting: Callable[[str, str], None] | None = None
@@ -104,34 +108,77 @@ def default_cursor_path(role_or_reg) -> Path | None:
     return path if path.exists() else None
 
 
-def set_system_cursor_size(pixels: int) -> None:
-    pixels = max(1, min(256, int(pixels)))
+def normalize_cursor_size(pixels: int | None, *, fallback: int = DEFAULT_CURSOR_SIZE) -> int:
     try:
-        if get_current_cursor_size() == pixels:
-            return
-    except Exception:
-        pass
-    if pixels <= 32:
-        level = 1
-    elif pixels >= 256:
-        level = 15
-    else:
-        level = max(1, min(15, int(round((pixels - 32) / 16.0)) + 1))
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, pixels)
+        value = int(pixels) if not isinstance(pixels, bool) else int(fallback)
+    except (TypeError, ValueError):
+        value = int(fallback)
+    value = max(MIN_CURSOR_SIZE, min(MAX_CURSOR_SIZE, value))
+    steps = int(round((value - MIN_CURSOR_SIZE) / CURSOR_SIZE_STEP))
+    return MIN_CURSOR_SIZE + steps * CURSOR_SIZE_STEP
+
+
+def cursor_size_level(pixels: int | None) -> int:
+    size = normalize_cursor_size(pixels)
+    return max(1, min(15, ((size - MIN_CURSOR_SIZE) // CURSOR_SIZE_STEP) + 1))
+
+
+def _apply_cursor_size_live(pixels: int, *, write_cursor_key: bool) -> int:
+    pixels = normalize_cursor_size(pixels)
+    if write_cursor_key:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, pixels)
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
-            winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, level)
+            winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, cursor_size_level(pixels))
     except Exception:
         pass
     SPI_SETCURSORBASESIZE = 0x2029
     SPIF_UPDATEINIFILE = 0x01
     SPIF_SENDCHANGE = 0x02
-    user32 = ctypes.windll.user32
-    if not user32.SystemParametersInfoW(SPI_SETCURSORBASESIZE, 0, ctypes.c_void_p(pixels), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE):
-        raise ctypes.WinError(ctypes.windll.kernel32.GetLastError())
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    system_parameters_info = user32.SystemParametersInfoW
+    system_parameters_info.argtypes = [
+        ctypes.wintypes.UINT,
+        ctypes.wintypes.UINT,
+        ctypes.wintypes.LPVOID,
+        ctypes.wintypes.UINT,
+    ]
+    system_parameters_info.restype = ctypes.wintypes.BOOL
+    ctypes.set_last_error(0)
+    if not system_parameters_info(
+        SPI_SETCURSORBASESIZE,
+        0,
+        ctypes.c_void_p(pixels),
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
     broadcast_cursor_change(120)
     broadcast_cursor_change_for_area(r"SOFTWARE\Microsoft\Accessibility", 120)
+    return pixels
+
+
+def _update_applied_state_size(pixels: int) -> None:
+    if not APPLIED_STATE_FILE.is_file():
+        return
+    try:
+        from .storage import read_json_dict, write_json_atomic
+
+        state = read_json_dict(APPLIED_STATE_FILE)
+        if not state:
+            return
+        state["cursor_size_pixels"] = int(pixels)
+        state["applied_at"] = datetime.now().isoformat()
+        write_json_atomic(APPLIED_STATE_FILE, state)
+    except Exception as exc:
+        if _log_error:
+            _log_error("记录实时鼠标大小失败", exc)
+
+
+def set_system_cursor_size(pixels: int) -> None:
+    with cursor_apply_lock():
+        applied_size = _apply_cursor_size_live(pixels, write_cursor_key=True)
+        _update_applied_state_size(applied_size)
 
 
 def broadcast_cursor_change(timeout_ms: int = 120) -> None:
@@ -345,15 +392,22 @@ def restore_cursor_backup() -> None:
                 if restored_values.get(role.reg_name, {}).get("value")
             }
             try:
-                restored_size = int(restored_values.get("CursorBaseSize", {}).get("value", get_current_cursor_size()))
+                restored_size = normalize_cursor_size(
+                    restored_values.get("CursorBaseSize", {}).get("value", get_current_cursor_size())
+                )
             except (TypeError, ValueError):
                 restored_size = get_current_cursor_size()
+            _apply_cursor_size_live(restored_size, write_cursor_key=True)
             restored_name = str(restored_values.get("", {}).get("value", "") or "")
             _write_applied_state(restored_name, restored_files, restored_size, restored=True)
         except Exception:
             try:
                 _write_cursor_values(before.get("values", {}))
                 refresh_mouse_parameters()
+                rollback_size = normalize_cursor_size(
+                    before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
+                )
+                _apply_cursor_size_live(rollback_size, write_cursor_key=True)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
@@ -368,9 +422,9 @@ def get_current_cursor_size() -> int:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_QUERY_VALUE) as key:
             size, _ = winreg.QueryValueEx(key, "CursorBaseSize")
-            return int(size)
+            return normalize_cursor_size(size)
     except Exception:
-        return 48
+        return DEFAULT_CURSOR_SIZE
 
 
 def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: bool = True, cursor_size_pixels: int | None = None) -> None:
@@ -385,7 +439,9 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
         before = current_cursor_scheme_data()
         if backup or not CURSOR_BACKUP_FILE.exists():
             _write_backup(before)
-        size_to_apply = cursor_size_pixels if cursor_size_pixels else get_current_cursor_size()
+        size_to_apply = normalize_cursor_size(
+            cursor_size_pixels if cursor_size_pixels is not None else get_current_cursor_size()
+        )
         effective_files: dict[str, str] = {}
         for role in CURSOR_ROLES:
             target = stable_files.get(role.reg_name)
@@ -401,11 +457,16 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
                 for role in CURSOR_ROLES:
                     winreg.SetValueEx(key, role.reg_name, 0, winreg.REG_EXPAND_SZ, effective_files[role.reg_name])
             refresh_mouse_parameters()
+            _apply_cursor_size_live(size_to_apply, write_cursor_key=True)
             _write_applied_state(theme_name, effective_files, size_to_apply)
         except Exception:
             try:
                 _write_cursor_values(before.get("values", {}))
                 refresh_mouse_parameters()
+                rollback_size = normalize_cursor_size(
+                    before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
+                )
+                _apply_cursor_size_live(rollback_size, write_cursor_key=True)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)

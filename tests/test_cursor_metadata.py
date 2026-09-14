@@ -6,6 +6,7 @@ import json
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -391,6 +392,29 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_startup_diagnostics_are_opt_in_and_never_use_the_error_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = Path(tmp)
+            diagnostics = app_data / "startup-diagnostics.md"
+            error_log = app_data / "errors.md"
+            with (
+                mock.patch.object(backend, "APP_DATA", app_data),
+                mock.patch.object(backend, "ERROR_LOG", error_log),
+                mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("MOUSEPOINTER_STARTUP_DIAGNOSTICS", None)
+                backend.startup_timing_reset()
+                backend.startup_timing_mark("startup.test")
+                backend.startup_timing_flush()
+                self.assertFalse(diagnostics.exists())
+                self.assertFalse(error_log.exists())
+
+                os.environ["MOUSEPOINTER_STARTUP_DIAGNOSTICS"] = "1"
+                backend.startup_timing_flush()
+
+            self.assertIn("startup.test", diagnostics.read_text(encoding="utf-8"))
+            self.assertFalse(error_log.exists())
+
     def test_library_watcher_reconnects_after_atomic_manifest_replacement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app = QApplication.instance() or QApplication([])
@@ -490,6 +514,75 @@ class CursorMetadataTests(unittest.TestCase):
                 )
             finally:
                 backend.apply_storage_root(old_root)
+
+    def test_library_apply_passes_the_saved_cursor_size_to_automatic_switches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            scheme_dir = backend.SCHEME_LIBRARY / "sized-scheme"
+            scheme_dir.mkdir(parents=True)
+            cursor = scheme_dir / "arrow.cur"
+            cursor.write_bytes(b"cursor")
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "带尺寸方案",
+                "files": {"Arrow": "arrow.cur"},
+                "cursor_size_pixels": 80,
+            })
+            try:
+                with mock.patch.object(backend, "apply_refreshed_cursor_scheme") as apply:
+                    backend.apply_library_scheme("sized-scheme")
+                apply.assert_called_once_with(
+                    "带尺寸方案",
+                    {"Arrow": str(cursor)},
+                    cursor_size_pixels=80,
+                    backup=False,
+                )
+            finally:
+                backend.apply_storage_root(old_root)
+
+    def test_live_cursor_size_updates_coalesce_and_finish_with_latest_value(self) -> None:
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        class FakeBackend:
+            def __init__(self):
+                self.calls = []
+
+            @staticmethod
+            def size_level_to_pixels(level):
+                return level * 16 + 16
+
+            def set_system_cursor_size(self, pixels):
+                self.calls.append(pixels)
+                if len(self.calls) == 1:
+                    first_started.set()
+                    release_first.wait(2)
+
+            @staticmethod
+            def log_error(_title, _error):
+                raise AssertionError("unexpected size update failure")
+
+        class Harness:
+            pass
+
+        page = Harness()
+        page.backend = FakeBackend()
+        page.sizeLevel = 1
+        page._sizeApplyLock = threading.Lock()
+        page._pendingCursorSize = None
+        page._sizeApplyWorkerRunning = False
+
+        SchemePage.applyCurrentCursorSize(page)
+        self.assertTrue(first_started.wait(2))
+        page.sizeLevel = 15
+        SchemePage.applyCurrentCursorSize(page)
+        release_first.set()
+        deadline = time.monotonic() + 2
+        while page._sizeApplyWorkerRunning and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        self.assertFalse(page._sizeApplyWorkerRunning)
+        self.assertEqual(page.backend.calls, [32, 256])
 
     def test_scheme_rename_keeps_storage_key_and_updates_display_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

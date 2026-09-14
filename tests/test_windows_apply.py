@@ -91,6 +91,7 @@ class WindowsCursorApplyTests(unittest.TestCase):
                 mock.patch.object(windows, "default_cursor_path", return_value=default),
                 mock.patch.object(windows, "get_current_cursor_size", return_value=48),
                 mock.patch.object(windows, "refresh_mouse_parameters") as refresh,
+                mock.patch.object(windows, "_apply_cursor_size_live", return_value=48) as apply_size,
                 mock.patch.object(windows.winreg, "OpenKey", return_value=_FakeKey()),
                 mock.patch.object(windows.winreg, "DeleteValue"),
                 mock.patch.object(
@@ -122,6 +123,7 @@ class WindowsCursorApplyTests(unittest.TestCase):
                 self.assertEqual(applied_state["theme"], "New")
                 self.assertEqual(Path(applied_state["files"]["Arrow"]).read_bytes(), b"incoming")
                 refresh.assert_called_once_with()
+                apply_size.assert_called_once_with(48, write_cursor_key=True)
 
     def test_apply_failure_rolls_registry_back_before_reporting_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +153,7 @@ class WindowsCursorApplyTests(unittest.TestCase):
                 mock.patch.object(windows, "default_cursor_path", return_value=default),
                 mock.patch.object(windows, "get_current_cursor_size", return_value=48),
                 mock.patch.object(windows, "refresh_mouse_parameters", side_effect=[RuntimeError("refresh failed"), None]),
+                mock.patch.object(windows, "_apply_cursor_size_live", return_value=48),
                 mock.patch.object(windows.winreg, "OpenKey", return_value=_FakeKey()),
                 mock.patch.object(windows.winreg, "DeleteValue"),
                 mock.patch.object(
@@ -185,6 +188,7 @@ class WindowsCursorApplyTests(unittest.TestCase):
                 mock.patch.object(windows, "current_cursor_scheme_data", return_value=before),
                 mock.patch.object(windows, "default_cursor_path", return_value=default),
                 mock.patch.object(windows, "get_current_cursor_size", return_value=48),
+                mock.patch.object(windows, "_apply_cursor_size_live", return_value=48),
                 mock.patch.object(
                     windows,
                     "refresh_mouse_parameters",
@@ -202,6 +206,14 @@ class WindowsCursorApplyTests(unittest.TestCase):
             self.assertEqual(settings["cursor_state_uncertain"], "true")
             self.assertNotIn("current_scheme", settings)
             self.assertTrue(any(call.args[0] == "应用鼠标方案失败且回滚未完成" for call in log_error.call_args_list))
+
+    def test_cursor_size_is_clamped_and_rounded_to_supported_steps(self) -> None:
+        self.assertEqual(windows.normalize_cursor_size(None), 48)
+        self.assertEqual(windows.normalize_cursor_size(True), 48)
+        self.assertEqual(windows.normalize_cursor_size(1), 32)
+        self.assertEqual(windows.normalize_cursor_size(70), 64)
+        self.assertEqual(windows.normalize_cursor_size(999), 256)
+        self.assertEqual(windows.cursor_size_level(64), 3)
 
 
 if __name__ == "__main__":

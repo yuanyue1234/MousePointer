@@ -113,6 +113,7 @@ def persist_editor_save(
             "extras": extras,
             "hotspots": {reg: [point[0], point[1]] for reg, point in request.hotspots},
             "source_files": source_files,
+            "cursor_size_pixels": int(request.cursor_size),
         }
         snapshot = commit_prepared_scheme(
             request.library,

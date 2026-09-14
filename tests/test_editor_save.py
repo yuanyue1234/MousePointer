@@ -45,6 +45,7 @@ class EditorSaveTests(unittest.TestCase):
             saved = result.snapshot.scheme_dir / result.snapshot.files["Arrow"]
             self.assertEqual(saved.read_bytes(), b"first")
             self.assertEqual(result.request.generation, 1)
+            self.assertEqual(result.snapshot.manifest["cursor_size_pixels"], 32)
 
     def test_original_source_association_survives_background_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
