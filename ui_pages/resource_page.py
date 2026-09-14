@@ -1,26 +1,140 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+import threading
 
 from PIL import Image
 from cursor_core.preview import fit_alpha_to_canvas
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QListView, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
-    CaptionLabel,
     FluentIcon as FIF,
     PrimaryPushButton,
     PushButton,
     ScrollArea,
     Slider,
-    StrongBodyLabel,
     SubtitleLabel,
     ToolButton,
 )
 
 from .preview_controller import PreviewController
+from .scheme_widgets import pixmap_from_image
+
+
+@dataclass
+class ResourceCardRecord:
+    name: str
+    display_name: str
+    resource_only: bool
+    paths: tuple[Path, ...]
+    tooltip: str
+    preview: QPixmap | None = None
+    preview_state: str = "idle"
+
+
+class ResourceCardModel(QAbstractListModel):
+    NameRole = Qt.UserRole + 1
+    RecordRole = Qt.UserRole + 2
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.records: list[ResourceCardRecord] = []
+
+    def rowCount(self, _parent=QModelIndex()) -> int:
+        return 0 if _parent.isValid() else len(self.records)
+
+    def data(self, index: QModelIndex, role=Qt.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < len(self.records):
+            return None
+        record = self.records[index.row()]
+        if role == Qt.DisplayRole:
+            return record.display_name
+        if role == Qt.ToolTipRole:
+            return record.tooltip
+        if role == self.NameRole:
+            return record.name
+        if role == self.RecordRole:
+            return record
+        return None
+
+    def resetRecords(self) -> None:
+        self.beginResetModel()
+        self.records = []
+        self.endResetModel()
+
+    def appendRecords(self, records: list[ResourceCardRecord]) -> None:
+        if not records:
+            return
+        start = len(self.records)
+        self.beginInsertRows(QModelIndex(), start, start + len(records) - 1)
+        self.records.extend(records)
+        self.endInsertRows()
+
+    def indexForName(self, name: str) -> QModelIndex:
+        for row, record in enumerate(self.records):
+            if record.name == name:
+                return self.index(row, 0)
+        return QModelIndex()
+
+    def setPreview(self, row: int, preview: QPixmap | None, state: str) -> None:
+        if not 0 <= row < len(self.records):
+            return
+        record = self.records[row]
+        record.preview = preview
+        record.preview_state = state
+        index = self.index(row, 0)
+        self.dataChanged.emit(index, index, [self.RecordRole])
+
+
+class ResourceCardDelegate(QStyledItemDelegate):
+    def __init__(self, page, parent=None):
+        super().__init__(parent)
+        self.page = page
+
+    def sizeHint(self, _option, _index) -> QSize:
+        return QSize(self.page.resourceCardWidth(), self.page.resourceCardHeight())
+
+    def paint(self, painter: QPainter, option, index: QModelIndex) -> None:
+        record = index.data(ResourceCardModel.RecordRole)
+        if record is None:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = option.rect.adjusted(1, 1, -1, -1)
+        selected = bool(option.state & QStyle.State_Selected)
+        painter.setBrush(QColor("#eef6ff" if selected else "#f8fafc"))
+        painter.setPen(QPen(QColor("#60a5fa" if selected else "#e7edf5"), 1))
+        painter.drawRoundedRect(rect, 7, 7)
+
+        title_rect = QRect(rect.left() + 14, rect.top() + 11, rect.width() - 28, 26)
+        title_font = QFont(option.font)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(QColor("#111827"))
+        title = painter.fontMetrics().elidedText(record.display_name, Qt.ElideRight, title_rect.width())
+        painter.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter, title)
+
+        preview_top = rect.top() + 46
+        if record.preview is not None:
+            painter.drawPixmap(rect.left() + 14, preview_top, record.preview)
+        else:
+            cell = self.page.previewSize
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#edf2f7"))
+            for slot in range(10):
+                x = rect.left() + 14 + (slot % 5) * (cell + 6)
+                y = preview_top + (slot // 5) * (cell + 6)
+                painter.drawRoundedRect(QRect(x, y, cell, cell), 4, 4)
+        painter.restore()
+
+
+class ResourceMetadataSignal(QObject):
+    batchReady = Signal(int, object)
+    failed = Signal(int, str, str)
 
 
 class ResourcePage(QWidget):
@@ -53,10 +167,15 @@ class ResourcePage(QWidget):
         self.cursor_summary_text = cursor_summary_text
         self.style_summary_chip = style_summary_chip
         self.selectedName: str | None = None
-        self.cardWidgets: dict[str, QWidget] = {}
-        self.previewQueue: list[tuple[int, object, tuple[Path, ...], int, int, tuple]] = []
+        self.previewQueue: list[tuple[int, int, tuple[Path, ...], int, int, tuple]] = []
         self.previewGeneration = 0
         self.previewBatchScheduled = False
+        self.pendingMetadataNames: list[str] = []
+        self.pendingScrollRestore: tuple[int, int] | None = None
+        self.metadataCancel = threading.Event()
+        self.metadataSignal = ResourceMetadataSignal(self)
+        self.metadataSignal.batchReady.connect(self.finishMetadataBatch)
+        self.metadataSignal.failed.connect(self.failMetadataItem)
         try:
             self.previewSize = max(38, min(64, int(self.backend.load_settings().get("resource_preview_size", "48"))))
         except (TypeError, ValueError):
@@ -68,6 +187,10 @@ class ResourcePage(QWidget):
         self.libraryRefreshTimer.setSingleShot(True)
         self.libraryRefreshTimer.setInterval(80)
         self.libraryRefreshTimer.timeout.connect(self.renderPreservingScroll)
+        self.visiblePreviewTimer = QTimer(self)
+        self.visiblePreviewTimer.setSingleShot(True)
+        self.visiblePreviewTimer.setInterval(40)
+        self.visiblePreviewTimer.timeout.connect(self.requestVisiblePreviews)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -122,15 +245,22 @@ class ResourcePage(QWidget):
         self.dropArea.dropped.connect(self.importDroppedResources)
         layout.addWidget(self.dropArea)
 
-        self.container = QWidget()
-        self.container.setStyleSheet("background: transparent;")
-        self.cards = QGridLayout(self.container)
-        self.cards.setSpacing(12)
-        self.cardScroll = ScrollArea()
-        self.cardScroll.setWidgetResizable(True)
-        self.cardScroll.setStyleSheet("QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
-        self.cardScroll.setWidget(self.container)
-        layout.addWidget(self.cardScroll, 1)
+        self.cardModel = ResourceCardModel(self)
+        self.cardView = QListView()
+        self.cardView.setModel(self.cardModel)
+        self.cardView.setItemDelegate(ResourceCardDelegate(self, self.cardView))
+        self.cardView.setViewMode(QListView.IconMode)
+        self.cardView.setFlow(QListView.LeftToRight)
+        self.cardView.setWrapping(True)
+        self.cardView.setResizeMode(QListView.Adjust)
+        self.cardView.setMovement(QListView.Static)
+        self.cardView.setUniformItemSizes(True)
+        self.cardView.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.cardView.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.cardView.setSpacing(12)
+        self.cardView.setStyleSheet("QListView { background: transparent; border: none; outline: none; } QListView::item { background: transparent; }")
+        self.cardScroll = self.cardView
+        layout.addWidget(self.cardView, 1)
 
         action_bar = QHBoxLayout()
         action_bar.setContentsMargins(0, 2, 0, 0)
@@ -158,11 +288,12 @@ class ResourcePage(QWidget):
         self.previewSmallerButton.clicked.connect(lambda: self.changePreviewSize(-4))
         self.previewLargerButton.clicked.connect(lambda: self.changePreviewSize(4))
         self.previewSizeSlider.valueChanged.connect(self.onPreviewSizeChanged)
+        self.cardView.clicked.connect(self.onCardClicked)
+        self.cardView.verticalScrollBar().valueChanged.connect(lambda _value: self.scheduleVisiblePreviews())
         self.loadedOnce = False
         self.libraryDirty = False
         if self.library_events is not None:
             self.library_events.changed.connect(self.onLibraryChanged)
-        self.cards.addWidget(CaptionLabel("进入资源库页面后再加载资源预览。"))
         self.updateSelectionControls()
 
     def showEvent(self, event) -> None:
@@ -181,9 +312,8 @@ class ResourcePage(QWidget):
     def renderPreservingScroll(self) -> None:
         vertical = self.cardScroll.verticalScrollBar().value()
         horizontal = self.cardScroll.horizontalScrollBar().value()
+        self.pendingScrollRestore = (vertical, horizontal)
         self.render()
-        QTimer.singleShot(0, lambda: self.cardScroll.verticalScrollBar().setValue(vertical))
-        QTimer.singleShot(0, lambda: self.cardScroll.horizontalScrollBar().setValue(horizontal))
 
     def resourceGridColumns(self) -> int:
         width = self.cardScroll.viewport().width() if hasattr(self.cardScroll, "viewport") else self.width()
@@ -209,128 +339,132 @@ class ResourcePage(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.loadedOnce:
-            columns = self.resourceGridColumns()
-            if getattr(self, "_resourceGridColumns", None) != columns:
-                self._resourceGridColumns = columns
-                QTimer.singleShot(0, self.render)
+            self.scheduleVisiblePreviews()
 
     def clearCards(self):
-        layout = self.container.layout()
-        if layout:
-            while layout.count():
-                item = layout.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-            QWidget().setLayout(layout)
+        self.metadataCancel.set()
+        self.pendingMetadataNames = []
+        self.previewQueue = []
+        self.cardModel.resetRecords()
 
     def render(self):
+        self.metadataCancel.set()
+        self.metadataCancel = threading.Event()
         self.previewGeneration += 1
-        generation = self.previewGeneration
         self.previewQueue = []
         self.previewBatchScheduled = False
-        old = self.container.layout()
-        if old:
-            while old.count():
-                item = old.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
-            QWidget().setLayout(old)
-        self.cards = QGridLayout(self.container)
-        self.cards.setSpacing(12)
-        self.cards.setAlignment(Qt.AlignTop)
-        self._resourceGridColumns = self.resourceGridColumns()
-        names = sorted(
-            self.scheme_page.schemeNames(include_resource_only=True),
-            key=lambda name: (self.backend.scheme_order_value(self.backend.SCHEME_LIBRARY / name), name),
-            reverse=True,
-        )
+        self.cardModel.resetRecords()
+        self.cardView.setGridSize(QSize(self.resourceCardWidth() + 12, self.resourceCardHeight() + 12))
+        names = list(reversed(self.scheme_page.schemeNames(include_resource_only=True)))
         if self.selectedName not in names:
             self.selectedName = None
-        self.cardWidgets = {}
-        if not names:
-            empty = BodyLabel("暂无资源")
-            self.cards.addWidget(empty, 0, 0)
-            self.updateSelectionControls()
-            return
-        for index, name in enumerate(names):
-            card = QWidget()
-            card.setObjectName("resourceCard")
-            card.setCursor(Qt.PointingHandCursor)
-            card.setMinimumWidth(self.resourceCardWidth())
-            card.setFixedHeight(self.resourceCardHeight())
-            card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            self.cardWidgets[name] = card
-            layout = QVBoxLayout(card)
-            layout.setContentsMargins(14, 12, 14, 12)
-            layout.setSpacing(10)
-            text = QVBoxLayout()
-            text.setSpacing(5)
-            title_row = QHBoxLayout()
-            title_row.setContentsMargins(0, 0, 0, 0)
-            title_row.setSpacing(8)
-            scheme_dir, manifest = self.backend.scheme_manifest_data(name)
-            display_name = str(manifest.get("name", name) or name) if isinstance(manifest, dict) else name
-            title_label = StrongBodyLabel(display_name)
-            title_label.setToolTip(display_name)
-            title_label.setMinimumWidth(0)
-            title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            title_row.addWidget(title_label, 1)
-            files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
-            summary = self.cursor_summary_text(scheme_dir, files)
-            summary_label = QLabel()
-            self.style_summary_chip(summary_label, "资源包" if self.backend.scheme_is_resource_only(name) else summary)
-            title_row.addWidget(summary_label)
-            text.addLayout(title_row)
-            extras = manifest.get("extras", []) if isinstance(manifest, dict) else []
-            count_text = f"{len(extras)} 个资源，无映射" if self.backend.scheme_is_resource_only(name) else f"{len(files)} 个鼠标状态"
-            card.setToolTip(f"{display_name}\n{count_text}")
-            layout.addLayout(text)
-            columns = 5
-            preview_items: list[tuple[Path, object | None]] = []
-            mapped_paths: set[Path] = set()
-            for role in self.backend.CURSOR_ROLES:
-                file_name = files.get(role.reg_name)
-                if not file_name:
-                    continue
-                path = scheme_dir / file_name
-                if not path.exists():
-                    continue
-                preview_items.append((path, role))
-                try:
-                    mapped_paths.add(path.resolve())
-                except OSError:
-                    pass
-            for file_name in extras:
-                path = scheme_dir / file_name
-                if not path.exists():
-                    continue
-                try:
-                    if path.resolve() in mapped_paths:
-                        continue
-                except OSError:
-                    pass
-                preview_items.append((path, None))
-            shown_paths = tuple(path for path, _role in preview_items[:20])
-            rows = max(2, (len(shown_paths) + columns - 1) // columns)
-            preview_width = columns * self.previewSize + (columns - 1) * 6
-            preview_height = rows * self.previewSize + (rows - 1) * 6
-            preview = self.cursor_preview_cls(max(preview_width, preview_height))
-            preview.setFixedSize(preview_width, preview_height)
-            preview.setToolTip("\n".join(path.name for path in shown_paths))
-            layout.addWidget(preview, 1, Qt.AlignLeft | Qt.AlignTop)
-            signatures = []
-            for path in shown_paths:
-                stat = path.stat()
-                signatures.append((str(path.resolve()), stat.st_mtime_ns, stat.st_size))
-            key = (name, tuple(signatures), self.previewSize, columns, "resource-sheet-v1")
-            self.previewQueue.append((generation, preview, shown_paths, self.previewSize, columns, key))
-            card.mousePressEvent = self.resourceCardPressHandler(name)
-            self.updateResourceCardStyle(name)
-            columns = max(1, getattr(self, "_resourceGridColumns", self.resourceGridColumns()))
-            self.cards.addWidget(card, index // columns, index % columns)
-        for column in range(max(1, self._resourceGridColumns)):
-            self.cards.setColumnStretch(column, 1)
+        self.pendingMetadataNames = list(names)
         self.updateSelectionControls()
+        if not names:
+            self.pendingScrollRestore = None
+            return
+        self.startMetadataLoad(self.previewGeneration, names, self.metadataCancel)
+
+    def startMetadataLoad(self, generation: int, names: list[str], cancel_event: threading.Event) -> None:
+        def work() -> None:
+            records = []
+            for name in names:
+                if cancel_event.is_set():
+                    return
+                try:
+                    records.append(self.resourceRecord(name))
+                except Exception as exc:
+                    self.metadataSignal.failed.emit(generation, name, str(exc))
+                if len(records) >= 8:
+                    self.metadataSignal.batchReady.emit(generation, records)
+                    records = []
+            if records and not cancel_event.is_set():
+                self.metadataSignal.batchReady.emit(generation, records)
+
+        threading.Thread(target=work, name="resource-metadata", daemon=True).start()
+
+    def finishMetadataBatch(self, generation: int, records: list[ResourceCardRecord]) -> None:
+        if generation != self.previewGeneration:
+            return
+        completed = {record.name for record in records}
+        self.pendingMetadataNames = [name for name in self.pendingMetadataNames if name not in completed]
+        self.cardModel.appendRecords(records)
+        if self.selectedName:
+            self.setResourceSelected(self.selectedName, True)
+        self.scheduleVisiblePreviews()
+        if not self.pendingMetadataNames and self.pendingScrollRestore is not None:
+            vertical, horizontal = self.pendingScrollRestore
+            self.pendingScrollRestore = None
+            QTimer.singleShot(0, lambda: self.cardScroll.verticalScrollBar().setValue(vertical))
+            QTimer.singleShot(0, lambda: self.cardScroll.horizontalScrollBar().setValue(horizontal))
+
+    def failMetadataItem(self, generation: int, name: str, message: str) -> None:
+        if generation != self.previewGeneration:
+            return
+        self.pendingMetadataNames = [item for item in self.pendingMetadataNames if item != name]
+        self.backend.log_error(f"资源卡片读取失败：{name}", RuntimeError(message))
+
+    def resourceRecord(self, name: str) -> ResourceCardRecord:
+        snapshot = self.backend.load_scheme_snapshot(name)
+        scheme_dir = snapshot.scheme_dir
+        manifest = snapshot.manifest
+        display_name = snapshot.name
+        files = snapshot.files
+        extras = snapshot.extras
+        resource_only = bool(manifest.get("resource_only")) or not files
+        paths = []
+        mapped = set()
+        for role in self.backend.CURSOR_ROLES:
+            file_name = files.get(role.reg_name)
+            path = scheme_dir / file_name if file_name else None
+            if path is None or not path.is_file():
+                continue
+            paths.append(path)
+            try:
+                mapped.add(path.resolve())
+            except OSError:
+                pass
+        for file_name in extras:
+            path = scheme_dir / file_name
+            if not path.is_file():
+                continue
+            try:
+                if path.resolve() in mapped:
+                    continue
+            except OSError:
+                pass
+            paths.append(path)
+        shown_paths = tuple(paths[:20])
+        count_text = f"{len(extras)} 个资源，无映射" if resource_only else f"{len(files)} 个鼠标状态"
+        tooltip = f"{display_name}\n{count_text}"
+        if shown_paths:
+            tooltip += "\n" + "\n".join(path.name for path in shown_paths)
+        return ResourceCardRecord(name, display_name, resource_only, shown_paths, tooltip)
+
+    def scheduleVisiblePreviews(self) -> None:
+        self.visiblePreviewTimer.start()
+
+    def requestVisiblePreviews(self) -> None:
+        viewport = self.cardView.viewport().rect()
+        generation = self.previewGeneration
+        for row, record in enumerate(self.cardModel.records):
+            if record.preview_state != "idle":
+                continue
+            index = self.cardModel.index(row, 0)
+            if not self.cardView.visualRect(index).intersects(viewport):
+                continue
+            signatures = []
+            try:
+                for path in record.paths:
+                    stat = path.stat()
+                    signatures.append((str(path.resolve()), stat.st_mtime_ns, stat.st_size))
+            except OSError as exc:
+                self.backend.log_error(f"资源预览读取失败：{record.name}", exc)
+                self.cardModel.setPreview(row, None, "error")
+                continue
+            key = (record.name, tuple(signatures), self.previewSize, 5, "resource-sheet-v2")
+            record.preview_state = "queued"
+            self.previewQueue.append((generation, row, record.paths, self.previewSize, 5, key))
         self.schedulePreviewBatch()
 
     def schedulePreviewBatch(self) -> None:
@@ -343,7 +477,7 @@ class ResourcePage(QWidget):
         self.previewBatchScheduled = False
         rendered = 0
         while self.previewQueue and rendered < 8:
-            generation, preview, paths, size, columns, key = self.previewQueue.pop(0)
+            generation, row, paths, size, columns, key = self.previewQueue.pop(0)
             if generation != self.previewGeneration:
                 continue
             backend = self.backend
@@ -365,50 +499,39 @@ class ResourcePage(QWidget):
                     sheet.alpha_composite(cell, (x, y))
                 return sheet
 
-            def done(image, error, expected=generation, widget=preview):
+            def done(image, error, expected=generation, model_row=row):
                 if expected != self.previewGeneration:
                     return
                 if error is not None or image is None:
-                    widget.setText("...")
+                    self.cardModel.setPreview(model_row, None, "error")
                     return
-                widget.setImage(image)
+                self.cardModel.setPreview(model_row, pixmap_from_image(image), "ready")
 
             self.previewController.request(key, work, done)
             rendered += 1
         self.schedulePreviewBatch()
+        self.scheduleVisiblePreviews()
 
-    def resourceCardPressHandler(self, name: str):
-        def handler(event):
-            if event.button() == Qt.LeftButton:
-                self.toggleResourceSelection(name)
-                event.accept()
-
-        return handler
+    def onCardClicked(self, index: QModelIndex) -> None:
+        name = index.data(ResourceCardModel.NameRole)
+        if name:
+            self.setResourceSelected(str(name), True)
 
     def updateResourceCardStyle(self, name: str) -> None:
-        card = self.cardWidgets.get(name)
-        if not card:
-            return
-        if name == self.selectedName:
-            card.setStyleSheet(
-                "#resourceCard { background: #eef6ff; border: 1px solid #60a5fa; "
-                "border-radius: 8px; } #resourceCard:hover { background: #e0f2fe; }"
-            )
-        else:
-            card.setStyleSheet(
-                "#resourceCard { background: #f8fafc; border: 1px solid transparent; "
-                "border-radius: 8px; } #resourceCard:hover { background: #eef6ff; }"
-            )
+        index = self.cardModel.indexForName(name)
+        if index.isValid():
+            self.cardModel.dataChanged.emit(index, index, [ResourceCardModel.RecordRole])
 
     def setResourceSelected(self, name: str, selected: bool) -> None:
         if selected:
-            previous = self.selectedName
             self.selectedName = name
-            if previous and previous != name:
-                self.updateResourceCardStyle(previous)
+            index = self.cardModel.indexForName(name)
+            if index.isValid():
+                self.cardView.setCurrentIndex(index)
         else:
             if self.selectedName == name:
                 self.selectedName = None
+                self.cardView.clearSelection()
         self.updateResourceCardStyle(name)
         self.updateSelectionControls()
 
@@ -426,8 +549,11 @@ class ResourcePage(QWidget):
             self.selectionStatus.setText("未选择方案")
             can_apply = False
         else:
-            resource_only = self.backend.scheme_is_resource_only(self.selectedName)
-            self.selectionStatus.setText(f"已选择：{self.selectedName}{'（资源包，无映射）' if resource_only else ''}")
+            index = self.cardModel.indexForName(self.selectedName)
+            record = index.data(ResourceCardModel.RecordRole) if index.isValid() else None
+            resource_only = record.resource_only if record is not None else self.backend.scheme_is_resource_only(self.selectedName)
+            display_name = record.display_name if record is not None else self.selectedName
+            self.selectionStatus.setText(f"已选择：{display_name}{'（资源包，无映射）' if resource_only else ''}")
             can_apply = not resource_only
         self.applySelectedButton.setEnabled(bool(self.selectedName) and can_apply)
         self.deleteSelectedButton.setEnabled(bool(self.selectedName))

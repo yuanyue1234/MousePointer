@@ -18,6 +18,28 @@ class EditorMutation:
     displaced: Path | None = None
 
 
+@dataclass(frozen=True)
+class EditorDraftSnapshot:
+    selected: tuple[tuple[str, Path], ...]
+    extras: tuple[Path, ...]
+    hotspots: tuple[tuple[str, Hotspot], ...]
+    resource_sources: tuple[tuple[str, Path], ...]
+
+
+def capture_draft_snapshot(
+    selected: dict[str, Path],
+    extras: list[Path] | tuple[Path, ...],
+    hotspots: dict[str, Hotspot],
+    resource_sources: dict[str, Path],
+) -> EditorDraftSnapshot:
+    return EditorDraftSnapshot(
+        tuple((key, Path(value)) for key, value in selected.items()),
+        tuple(Path(value) for value in extras),
+        tuple((key, (float(value[0]), float(value[1]))) for key, value in hotspots.items()),
+        tuple((key, Path(value)) for key, value in resource_sources.items()),
+    )
+
+
 def _canonical_path(path: Path) -> str:
     try:
         resolved = path.resolve(strict=False)

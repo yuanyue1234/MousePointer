@@ -30,11 +30,11 @@ try:
     import main as backend
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QPixmap
-    from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
+    from PySide6.QtWidgets import QApplication, QGridLayout, QListView, QWidget
     from fluent_ui import MousePointerFluentWindow, SchemePage, close_runtime_mode, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
-    from ui_pages.common import DeferredPage
+    from ui_pages.common import DeferredPage, SchemeLibraryWatcher
     from ui_pages.resource_page import ResourcePage
     from ui_pages.scheme_widgets import CursorPreview, DropArea, PreviewPane
     from ui_pages.switch_page import SwitchPage
@@ -390,6 +390,34 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_library_watcher_reconnects_after_atomic_manifest_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            library = Path(tmp) / "schemes"
+            scheme = library / "watched"
+            scheme.mkdir(parents=True)
+            manifest = scheme / "scheme.json"
+            manifest.write_text(json.dumps({"name": "One", "files": {}}), encoding="utf-8")
+            watcher = SchemeLibraryWatcher(lambda: library)
+            changes = []
+            watcher.changed.connect(changes.append)
+
+            def wait_for_count(count: int) -> None:
+                deadline = time.monotonic() + 3.0
+                while len(changes) < count and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(changes), count)
+
+            backend.write_json_atomic(manifest, {"name": "Two", "files": {}})
+            wait_for_count(1)
+            self.assertEqual(changes[-1].names, ("watched",))
+
+            backend.write_json_atomic(manifest, {"name": "Three", "files": {}})
+            wait_for_count(2)
+            self.assertEqual(changes[-1].names, ("watched",))
+            watcher.deleteLater()
+
     def test_external_package_notification_refreshes_index_without_loading_editor(self) -> None:
         window = mock.Mock()
 
@@ -765,11 +793,17 @@ class CursorMetadataTests(unittest.TestCase):
                     cursor_summary_text=cursor_kind_summary_text,
                     style_summary_chip=lambda *_args: None,
                 )
+                resource.resize(1100, 720)
+                resource.show()
                 resource.render()
-                self.assertIsInstance(resource.cards, QGridLayout)
+                deadline = time.monotonic() + 2.0
+                while resource.cardModel.rowCount() < 1 and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                self.assertIsInstance(resource.cardView, QListView)
+                self.assertEqual(resource.cardModel.rowCount(), 1)
                 self.assertFalse(hasattr(resource, "gridButton"))
-                self.assertEqual(len(resource.previewQueue), 1)
-                self.assertEqual(len(resource.previewQueue[0][2]), len(backend.CURSOR_ROLES))
+                self.assertFalse(hasattr(resource, "cards"))
+                self.assertEqual(len(resource.cardModel.records[0].paths), len(backend.CURSOR_ROLES))
                 self.assertGreaterEqual(resource.resourceCardHeight(), 280)
                 self.assertTrue(hasattr(resource, "previewSizeSlider"))
                 switch = SwitchPage(backend, page)
@@ -1216,6 +1250,66 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 set_path.assert_called_once_with(incoming)
                 auto_save.assert_called_once_with()
             finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_editor_undo_redo_restores_role_pool_and_hotspot_together(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            old_cursor = Path(tmp) / "old.cur"
+            incoming = Path(tmp) / "incoming.cur"
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), old_cursor, backend.ROLE_BY_REG["Arrow"], 16)
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            page = SchemePage(backend)
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = [incoming]
+                page.hotspots = {"Arrow": (0.75, 0.25)}
+                page.rows["Arrow"].setPath(old_cursor)
+                with mock.patch.object(page, "autoSaveCurrentScheme") as auto_save:
+                    self.assertTrue(page.applyFileToRole("Arrow", incoming))
+                    self.assertEqual(page.selected["Arrow"], incoming)
+                    self.assertEqual(page.extraFiles, [old_cursor])
+                    self.assertNotIn("Arrow", page.hotspots)
+                    self.assertTrue(page.undoButton.isEnabled())
+
+                    page.undoEditorChange()
+                    self.assertEqual(page.selected["Arrow"], old_cursor)
+                    self.assertEqual(page.extraFiles, [incoming])
+                    self.assertEqual(page.hotspots["Arrow"], (0.75, 0.25))
+                    self.assertTrue(page.redoButton.isEnabled())
+
+                    page.redoEditorChange()
+                    self.assertEqual(page.selected["Arrow"], incoming)
+                    self.assertEqual(page.extraFiles, [old_cursor])
+                    self.assertNotIn("Arrow", page.hotspots)
+                    self.assertEqual(auto_save.call_count, 3)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_clear_replacement_pool_can_be_undone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            first = Path(tmp) / "first.cur"
+            second = Path(tmp) / "second.cur"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            page = SchemePage(backend)
+            try:
+                page.extraFiles = [first, second]
+                with mock.patch.object(page, "autoSaveCurrentScheme"):
+                    page.clearExtraResources()
+                    self.assertEqual(page.extraFiles, [])
+                    page.undoEditorChange()
+                self.assertEqual(page.extraFiles, [first, second])
+            finally:
+                page.previewController.close()
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
 

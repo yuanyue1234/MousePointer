@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
@@ -44,7 +44,14 @@ from qfluentwidgets import (
 )
 
 from cursor_core.editor_save import EditorSaveRequest, EditorSaveResult, persist_editor_save
-from cursor_core.editor_state import append_unique_resource, remove_resource, replace_role, unassign_role
+from cursor_core.editor_state import (
+    EditorDraftSnapshot,
+    append_unique_resource,
+    capture_draft_snapshot,
+    remove_resource,
+    replace_role,
+    unassign_role,
+)
 from cursor_core.exporter import CURSOR_PACKAGE_MANIFEST, stage_scheme_payload
 from cursor_core.importer import (
     ARCHIVE_RESOURCE_EXTS,
@@ -118,6 +125,9 @@ class SchemePage(QWidget):
         self.hotspots: dict[str, tuple[float, float]] = {}
         self.extraFiles: list[Path] = []
         self.resourceSources: dict[str, Path] = {}
+        self.undoStack: list[EditorDraftSnapshot] = []
+        self.redoStack: list[EditorDraftSnapshot] = []
+        self.historyLimit = 50
         self.deletedSchemes: dict[str, object] = {}
         self.schemeRevision = 0
         self._saveGeneration = 0
@@ -125,6 +135,7 @@ class SchemePage(QWidget):
         self.current_preview = "Arrow"
         self.sizeLevel = 3
         self._schemeNamesCache: list[str] | None = None
+        self._allSchemeNamesCache: list[str] | None = None
         self._schemeDisplayNameCache: dict[str, str] = {}
         self.animationFrames: list[tuple[QPixmap, tuple[float, float], int]] = []
         self.animationIndex = 0
@@ -239,6 +250,12 @@ class SchemePage(QWidget):
         self.deleteButton = ToolButton()
         self.deleteButton.setIcon(FIF.DELETE)
         self.deleteButton.setToolTip("删除当前方案")
+        self.undoButton = ToolButton()
+        self.undoButton.setIcon(FIF.RETURN)
+        self.undoButton.setToolTip("撤销上一步 (Ctrl+Z)")
+        self.redoButton = ToolButton()
+        self.redoButton.setIcon(FIF.ROTATE)
+        self.redoButton.setToolTip("重做上一步 (Ctrl+Y)")
         self.importButton = ToolButton()
         self.importButton.setIcon(FIF.DOWNLOAD)
         self.importButton.setToolTip("导入压缩包、安装器或光标文件")
@@ -248,7 +265,7 @@ class SchemePage(QWidget):
         self.legacyImportButton = ToolButton()
         self.legacyImportButton.setIcon(FIF.FOLDER_ADD)
         self.legacyImportButton.setToolTip("导入旧版已安装鼠标样式")
-        for button in [self.newButton, self.renameButton, self.deleteButton, self.importButton, self.importFolderButton, self.legacyImportButton]:
+        for button in [self.newButton, self.renameButton, self.deleteButton, self.undoButton, self.redoButton, self.importButton, self.importFolderButton, self.legacyImportButton]:
             button.setFixedSize(42, 42)
             toolbar.addWidget(button)
         toolbar.addStretch(1)
@@ -513,6 +530,12 @@ class SchemePage(QWidget):
         self.newButton.clicked.connect(self.newScheme)
         self.deleteButton.clicked.connect(self.deleteScheme)
         self.renameButton.clicked.connect(self.renameScheme)
+        self.undoButton.clicked.connect(self.undoEditorChange)
+        self.redoButton.clicked.connect(self.redoEditorChange)
+        self.undoShortcut = QShortcut(QKeySequence.Undo, self)
+        self.redoShortcut = QShortcut(QKeySequence.Redo, self)
+        self.undoShortcut.activated.connect(self.undoEditorChange)
+        self.redoShortcut.activated.connect(self.redoEditorChange)
         self.applyButton.clicked.connect(self.applyScheme)
         self.buildButton.clicked.connect(self.buildInstaller)
         self.exportZipButton.clicked.connect(self.exportZipPackage)
@@ -531,6 +554,7 @@ class SchemePage(QWidget):
         self.schemeBox.addItem("正在加载方案...")
         self.updateRuntimeInfo()
         self.updateFirstRunState()
+        self.updateHistoryActions()
         self.selectRole("Arrow")
         QTimer.singleShot(0, self.restoreReplacementHeight)
 
@@ -706,42 +730,40 @@ class SchemePage(QWidget):
             self.showWarn("无法打开在线资源库", self.backend.RESOURCE_URL)
 
     def schemeNames(self, include_resource_only: bool = False) -> list[str]:
-        if self._schemeNamesCache is not None:
-            names = list(self._schemeNamesCache)
-            if include_resource_only:
-                root = self.backend.SCHEME_LIBRARY
-                extra = []
-                for path in root.iterdir() if root.exists() else []:
-                    if not path.is_dir() or path.name in names:
-                        continue
-                    _scheme_dir, data = self.backend.scheme_manifest_data(path.name)
-                    if data.get("resource_only") or data.get("extras"):
-                        extra.append(path.name)
-                names.extend(sorted(extra, key=lambda name: self.backend.scheme_order_value(root / name)))
-            return names
+        cached = self._allSchemeNamesCache if include_resource_only else self._schemeNamesCache
+        if cached is not None:
+            return list(cached)
         root = self.backend.SCHEME_LIBRARY
         if not root.exists():
             return []
-        names = []
+        applicable = []
+        all_names = []
         for path in root.iterdir():
             if not path.is_dir():
                 continue
             try:
-                _scheme_dir, files = self.backend.scheme_manifest(path.name)
+                _scheme_dir, data = self.backend.scheme_manifest_data(path.name)
             except Exception:
                 continue
+            files = data.get("files", {}) if isinstance(data, dict) else {}
+            extras = data.get("extras", []) if isinstance(data, dict) else []
+            resource_only = bool(data.get("resource_only")) if isinstance(data, dict) else False
             if files and any((path / name).exists() for name in files.values()):
-                names.append(path.name)
-        self._schemeNamesCache = sorted(names, key=lambda name: self.backend.scheme_order_value(root / name))
-        return self.schemeNames(include_resource_only=include_resource_only)
+                applicable.append(path.name)
+                all_names.append(path.name)
+            elif resource_only or extras:
+                all_names.append(path.name)
+        self._schemeNamesCache = sorted(applicable, key=lambda name: self.backend.scheme_order_value(root / name))
+        self._allSchemeNamesCache = sorted(all_names, key=lambda name: self.backend.scheme_order_value(root / name))
+        return list(self._allSchemeNamesCache if include_resource_only else self._schemeNamesCache)
 
     def invalidateSchemeCache(self) -> None:
         self._schemeNamesCache = None
+        self._allSchemeNamesCache = None
         self._schemeDisplayNameCache = {}
 
     def newestSchemeName(self, names: list[str]) -> str:
-        root = self.backend.SCHEME_LIBRARY
-        return max(names, key=lambda name: (self.backend.scheme_order_value(root / name), name)) if names else ""
+        return names[-1] if names else ""
 
     def clearSchemeButtons(self) -> None:
         self.schemeIconGeneration += 1
@@ -756,11 +778,7 @@ class SchemePage(QWidget):
     def refreshSchemePicker(self, names: list[str]) -> None:
         self.clearSchemeButtons()
         generation = self.schemeIconGeneration
-        ordered = sorted(
-            names,
-            key=lambda name: (self.backend.scheme_order_value(self.backend.SCHEME_LIBRARY / name), name),
-            reverse=True,
-        )
+        ordered = list(reversed(names))[:24]
         total_width = 0
         for name in ordered:
             button = ToggleButton()
@@ -964,6 +982,7 @@ class SchemePage(QWidget):
         self.hotspots.clear()
         self.extraFiles = []
         self.resourceSources = {}
+        self.resetEditorHistory()
         self.schemeRevision = 0
         for row in self.rows.values():
             row.setPath(None)
@@ -998,6 +1017,7 @@ class SchemePage(QWidget):
                 self.resourceKey(scheme_dir / generated): scheme_dir / source
                 for generated, source in snapshot.source_files.items()
             }
+            self.resetEditorHistory()
             for reg, row in self.rows.items():
                 row.setPath(self.selected.get(reg))
             self.updateLargePreview(self.current_preview)
@@ -1070,6 +1090,7 @@ class SchemePage(QWidget):
         self.extraGrid.setRowStretch(max(2, (len(self.extraFiles) + columns - 1) // columns), 1)
 
     def handleExtraDropped(self, paths: list[Path]) -> None:
+        before = self.captureDraftSnapshot()
         added = False
         blocked = False
         for path in paths:
@@ -1083,6 +1104,7 @@ class SchemePage(QWidget):
             added = True
         self.updateExtraBox()
         if added:
+            self.pushUndoSnapshot(before)
             if blocked:
                 self.status.setText("已添加可用替换资源；压缩包、安装器、文件夹或不支持格式已跳过，请到资源库导入。")
             else:
@@ -1109,6 +1131,59 @@ class SchemePage(QWidget):
         if not path.exists() or path.suffix.lower() not in EXTRA_RESOURCE_EXTS:
             return
         self.extraFiles = list(append_unique_resource(self.extraFiles, path))
+
+    def captureDraftSnapshot(self) -> EditorDraftSnapshot:
+        return capture_draft_snapshot(self.selected, self.extraFiles, self.hotspots, self.resourceSources)
+
+    def updateHistoryActions(self) -> None:
+        if hasattr(self, "undoButton"):
+            self.undoButton.setEnabled(bool(self.undoStack))
+        if hasattr(self, "redoButton"):
+            self.redoButton.setEnabled(bool(self.redoStack))
+
+    def resetEditorHistory(self) -> None:
+        self.undoStack = []
+        self.redoStack = []
+        self.updateHistoryActions()
+
+    def pushUndoSnapshot(self, snapshot: EditorDraftSnapshot) -> None:
+        if snapshot == self.captureDraftSnapshot():
+            return
+        if not self.undoStack or self.undoStack[-1] != snapshot:
+            self.undoStack.append(snapshot)
+            if len(self.undoStack) > self.historyLimit:
+                del self.undoStack[:-self.historyLimit]
+        self.redoStack = []
+        self.updateHistoryActions()
+
+    def restoreDraftSnapshot(self, snapshot: EditorDraftSnapshot, message: str) -> None:
+        self.selected = {key: Path(value) for key, value in snapshot.selected}
+        self.extraFiles = [Path(value) for value in snapshot.extras]
+        self.hotspots = {key: value for key, value in snapshot.hotspots}
+        self.resourceSources = {key: Path(value) for key, value in snapshot.resource_sources}
+        for reg_name, row in self.rows.items():
+            row.setPath(self.selected.get(reg_name))
+        self.updateExtraBox()
+        self.updateLargePreview(self.current_preview)
+        self.updateFirstRunState()
+        self.status.setText(message)
+        self.autoSaveCurrentScheme()
+
+    def undoEditorChange(self) -> None:
+        if not self.undoStack:
+            return
+        target = self.undoStack.pop()
+        self.redoStack.append(self.captureDraftSnapshot())
+        self.restoreDraftSnapshot(target, "已撤销")
+        self.updateHistoryActions()
+
+    def redoEditorChange(self) -> None:
+        if not self.redoStack:
+            return
+        target = self.redoStack.pop()
+        self.undoStack.append(self.captureDraftSnapshot())
+        self.restoreDraftSnapshot(target, "已重做")
+        self.updateHistoryActions()
 
     def resourceKey(self, path: Path) -> str:
         try:
@@ -1217,16 +1292,22 @@ class SchemePage(QWidget):
         }
 
     def removeExtraResource(self, path: Path) -> None:
+        before = self.captureDraftSnapshot()
         try:
             target = path.resolve()
             self.extraFiles = [item for item in self.extraFiles if not (item.exists() and item.resolve() == target)]
         except Exception:
             self.extraFiles = [item for item in self.extraFiles if item != path]
+        self.pushUndoSnapshot(before)
         self.updateExtraBox()
         self.autoSaveCurrentScheme()
 
     def clearExtraResources(self) -> None:
+        if not self.extraFiles:
+            return
+        before = self.captureDraftSnapshot()
         self.extraFiles = []
+        self.pushUndoSnapshot(before)
         self.updateExtraBox()
         self.autoSaveCurrentScheme()
 
@@ -1302,8 +1383,10 @@ class SchemePage(QWidget):
         )
         if not files:
             return
+        before = self.captureDraftSnapshot()
         for file in files:
             self.appendExtraResource(Path(file))
+        self.pushUndoSnapshot(before)
         self.autoSaveCurrentScheme()
         self.updateExtraBox()
 
@@ -1323,12 +1406,14 @@ class SchemePage(QWidget):
         if not mutation.changed:
             self.status.setText(f"未更改：{role.label} 已使用此鼠标指针")
             return False
+        before = self.captureDraftSnapshot()
         self.selected = mutation.selected
         self.extraFiles = list(mutation.extras)
         self.hotspots = mutation.hotspots
         incoming_key = self.resourceKey(path)
         if incoming_key not in self.resourceSources and path.suffix.lower() not in {".cur", ".ani"}:
             self.resourceSources[incoming_key] = path
+        self.pushUndoSnapshot(before)
         self.rows[reg_name].setPath(path)
         self.updateExtraBox()
         if self.current_preview == reg_name:
@@ -1343,9 +1428,11 @@ class SchemePage(QWidget):
         mutation = unassign_role(self.selected, self.extraFiles, self.hotspots, reg_name)
         if not mutation.changed:
             return
+        before = self.captureDraftSnapshot()
         self.selected = mutation.selected
         self.extraFiles = list(mutation.extras)
         self.hotspots = mutation.hotspots
+        self.pushUndoSnapshot(before)
         if reg_name in self.rows:
             self.rows[reg_name].setPath(None)
         self.updateExtraBox()
@@ -1376,7 +1463,9 @@ class SchemePage(QWidget):
         ratio = ratio or native_ratio or role.hotspot_ratio
         dialog = HotspotDialog(self.backend, role, path, ratio, self)
         if dialog.exec() == QDialog.Accepted:
+            before = self.captureDraftSnapshot()
             self.hotspots[reg_name] = dialog.ratio
+            self.pushUndoSnapshot(before)
             self.status.setText(f"已设置焦点：{role.label}")
             if self.current_preview == reg_name:
                 self.updateLargePreview(reg_name)

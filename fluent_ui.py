@@ -28,7 +28,7 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
-from ui_pages.common import DeferredPage, SchemeLibraryEvents
+from ui_pages.common import DeferredPage, SchemeLibraryEvents, SchemeLibraryWatcher
 from ui_pages.i18n import apply_widget_language, set_translated_text, tr_text, ui_english_enabled
 from ui_pages.io_helpers import (
     existing_directory,
@@ -117,6 +117,7 @@ class MousePointerFluentWindow(FluentWindow):
             pass
 
         self.schemeLibraryEvents = SchemeLibraryEvents(self)
+        self.schemeLibraryWatcher = SchemeLibraryWatcher(lambda: backend.SCHEME_LIBRARY, self)
         self.previewController = PreviewController(self)
         app = QApplication.instance()
         if app:
@@ -154,6 +155,8 @@ class MousePointerFluentWindow(FluentWindow):
         self.switchPage = DeferredPage(self.buildSwitchPage, self)
         self.settingsPage = DeferredPage(self.buildSettingsPage, self)
         self.schemeLibraryEvents.changed.connect(self.onSchemeLibraryChanged)
+        self.schemeLibraryEvents.changed.connect(self.schemeLibraryWatcher.acceptCurrentState)
+        self.schemeLibraryWatcher.changed.connect(self.onExternalFilesystemChange)
 
         self.schemePage.setObjectName("schemePage")
         self.resourcePage.setObjectName("resourcePage")
@@ -521,6 +524,10 @@ class MousePointerFluentWindow(FluentWindow):
     def onExternalLibraryChanged(self, key: str) -> None:
         self.schemePage.refreshSchemeIndex()
         self.schemeLibraryEvents.publish("installed", key)
+
+    def onExternalFilesystemChange(self, change) -> None:
+        self.schemePage.refreshSchemeIndex()
+        self.schemeLibraryEvents.changed.emit(change)
 
     def closeEvent(self, event):
         if self.exiting:
