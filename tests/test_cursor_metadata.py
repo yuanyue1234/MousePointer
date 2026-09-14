@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import io
 import json
 import struct
 import sys
@@ -649,13 +650,13 @@ class CursorMetadataTests(unittest.TestCase):
 
     def test_installed_release_uses_installer_asset_and_exposes_release_notes(self) -> None:
         release = {
-            "tag_name": "v2.7.0",
-            "name": "Version 2.7",
+            "tag_name": "v2.8.0",
+            "name": "Version 2.8",
             "body": "New installer support.\n\n- Fixed updates",
-            "html_url": "https://example.com/releases/v2.7.0",
+            "html_url": "https://example.com/releases/v2.8.0",
             "assets": [
-                {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe"},
-                {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe"},
+                {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe", "size": 4, "digest": "sha256:" + "1" * 64},
+                {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe", "size": 4, "digest": "sha256:" + "2" * 64},
             ],
         }
         with mock.patch.object(backend, "is_installed_application", return_value=True):
@@ -667,7 +668,65 @@ class CursorMetadataTests(unittest.TestCase):
                 info = backend.release_update_info("https://example.com/repo")
         self.assertTrue(info["available"])
         self.assertEqual(info["asset"]["name"], backend.INSTALLER_RELEASE_ASSET_NAME)
+        self.assertEqual(info["asset"]["sha256"], "2" * 64)
         self.assertIn("Fixed updates", info["notes"])
+
+    def test_update_download_is_verified_before_atomic_publish(self) -> None:
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                self.close()
+
+        payload = b"verified executable"
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_app_data = backend.APP_DATA
+            backend.APP_DATA = Path(tmp)
+            try:
+                asset = {
+                    "name": backend.INSTALLER_RELEASE_ASSET_NAME,
+                    "browser_download_url": "https://example.com/update.exe",
+                    "size": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+                with mock.patch.object(backend.urllib.request, "urlopen", return_value=Response(payload)):
+                    downloaded = backend.download_release_asset(asset)
+                self.assertEqual(downloaded.read_bytes(), payload)
+                self.assertFalse(downloaded.with_name(downloaded.name + ".part").exists())
+            finally:
+                backend.APP_DATA = old_app_data
+
+    def test_bad_update_keeps_previous_file_and_removes_partial(self) -> None:
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                self.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_app_data = backend.APP_DATA
+            backend.APP_DATA = Path(tmp)
+            target = backend.APP_DATA / "updates" / backend.INSTALLER_RELEASE_ASSET_NAME
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"previous complete file")
+            try:
+                asset = {
+                    "name": backend.INSTALLER_RELEASE_ASSET_NAME,
+                    "browser_download_url": "https://example.com/update.exe",
+                    "size": 8,
+                    "sha256": "0" * 64,
+                }
+                with mock.patch.object(backend.urllib.request, "urlopen", return_value=Response(b"short")):
+                    with self.assertRaisesRegex(RuntimeError, "下载不完整"):
+                        backend.download_release_asset(asset)
+                self.assertEqual(target.read_bytes(), b"previous complete file")
+                self.assertFalse(target.with_name(target.name + ".part").exists())
+            finally:
+                backend.APP_DATA = old_app_data
 
     def test_installed_application_path_and_installer_build_contract(self) -> None:
         self.assertTrue(backend.is_installed_application(backend.installed_main_exe()))
@@ -687,6 +746,11 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertIn("--prepare-uninstall", installer_script)
         self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)
+        self.assertIn('"draft": True', workflow)
+        self.assertIn("Uploaded asset verification failed", workflow)
+        self.assertNotIn('request("DELETE",', workflow)
+        self.assertIn('PublicName = "MousePointer_Portable.exe"', build_script)
+        self.assertIn('PublicName = "MousePointer_Installer.exe"', build_script)
 
     def test_installed_update_launches_installer_after_current_process_exits(self) -> None:
         old_frozen = backend.IS_FROZEN

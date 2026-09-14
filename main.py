@@ -93,7 +93,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 APP_PUBLISHER = "MousePointer"
@@ -526,9 +526,12 @@ def release_update_info(repo_url: str | None = None) -> dict:
     }
     if available:
         asset = release_asset_for_current_app(release)
+        checksum = release_asset_checksum(release, asset)
         info["asset"] = {
             "name": str(asset.get("name", "")),
             "browser_download_url": str(asset.get("browser_download_url", "")),
+            "size": int(asset.get("size") or 0),
+            "sha256": checksum,
         }
     return info
 
@@ -550,17 +553,71 @@ def release_asset_for_current_app(release: dict) -> dict:
     raise RuntimeError(f"Release 中没有找到可下载的{expected}。")
 
 
+def release_asset_checksum(release: dict, asset: dict) -> str:
+    digest = str(asset.get("digest", "") or "").strip().lower()
+    if digest.startswith("sha256:") and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        return digest.split(":", 1)[1]
+    checksum_asset = next(
+        (item for item in release.get("assets", []) if item.get("name") == "SHA256SUMS.txt"),
+        None,
+    )
+    if not checksum_asset or not checksum_asset.get("browser_download_url"):
+        raise RuntimeError("Release 缺少可验证的 SHA256SUMS.txt，已停止自动更新。")
+    request = urllib.request.Request(
+        str(checksum_asset["browser_download_url"]),
+        headers={"User-Agent": "MousePointer"},
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        payload = response.read(256 * 1024 + 1)
+    if len(payload) > 256 * 1024:
+        raise RuntimeError("Release 校验清单异常过大，已停止自动更新。")
+    expected_name = str(asset.get("name", ""))
+    for line in payload.decode("utf-8-sig").splitlines():
+        match = re.fullmatch(r"([0-9A-Fa-f]{64})\s+\*?(.+)", line.strip())
+        if match and match.group(2).strip() == expected_name:
+            return match.group(1).lower()
+    raise RuntimeError(f"SHA256SUMS.txt 未包含更新资产：{expected_name}")
+
+
 def download_release_asset(asset: dict) -> Path:
     url = asset.get("browser_download_url")
-    name = asset.get("name") or PORTABLE_EXE_NAME
+    name = str(asset.get("name") or PORTABLE_EXE_NAME)
     if not url:
         raise RuntimeError("Release 资产缺少下载地址。")
+    if Path(name).name != name or not name.lower().endswith(".exe"):
+        raise RuntimeError("Release 更新资产名称无效。")
+    expected_size = int(asset.get("size") or 0)
+    expected_hash = str(asset.get("sha256") or "").strip().lower()
+    if expected_size <= 0 or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise RuntimeError("Release 更新资产缺少大小或 SHA-256，已停止下载。")
     target = APP_DATA / "updates" / name
+    partial = target.with_name(f"{target.name}.part")
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial.unlink(missing_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "MousePointer"})
-    with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as handle:
-        shutil.copyfileobj(response, handle)
-    return target
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as handle:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                received += len(block)
+                if received > expected_size:
+                    raise RuntimeError("下载内容超过 Release 标注大小，已停止更新。")
+                digest.update(block)
+                handle.write(block)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if received != expected_size:
+            raise RuntimeError(f"更新下载不完整：应为 {expected_size} 字节，实际 {received} 字节。")
+        if digest.hexdigest().lower() != expected_hash:
+            raise RuntimeError("更新文件 SHA-256 校验失败，未执行安装。")
+        os.replace(partial, target)
+        return target
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def launch_update_replacer(downloaded: Path) -> None:

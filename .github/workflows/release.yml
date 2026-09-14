@@ -88,19 +88,25 @@ jobs:
 
           status, old_release = optional_request("GET", f"{api}/releases/tags/{urllib.parse.quote(tag, safe='')}")
           if status == 200 and old_release:
-              request("DELETE", f"{api}/releases/{old_release['id']}")
+              raise RuntimeError(f"Release {tag} already exists; refusing to replace validated assets")
 
           release_body = (
-              f"Mouse Pointer Manager {tag} release.\n\n"
+              f"Mouse Pointer Manager {tag}.\n\n"
+              "- Fixed cursor replacement so displaced resources remain recoverable.\n"
+              "- Fixed native CUR/ANI hotspots, animation sequence/timing, and blank previews.\n"
+              "- Added responsive editor panes, undo/redo, virtualized resource cards, and external-library refresh.\n"
+              "- Exported ZIP/EXE themes now share one verified payload; standalone EXEs register in the resource library before applying.\n"
+              "- Applied cursors use immutable copies with transactional backup and rollback.\n\n"
               "- MousePointer_Installer.exe: Windows installer registered in Installed apps.\n"
               "- MousePointer_Portable.exe: single-file portable executable.\n"
-              "- SHA256SUMS.txt: package hashes."
+              "- SHA256SUMS.txt: hashes for the two public executables.\n\n"
+              "Known limit: Windows 10 and multiple-DPI physical-device checks remain separate manual acceptance gates."
           )
           _, release = request("POST", f"{api}/releases", {
               "tag_name": tag,
               "name": f"MousePointer {tag}",
               "body": release_body,
-              "draft": False,
+              "draft": True,
               "prerelease": False,
               "make_latest": "true",
           })
@@ -124,3 +130,18 @@ jobs:
               upload_url = f"{upload_base}?name={urllib.parse.quote(release_name)}"
               request("POST", upload_url, asset.read_bytes(), "application/octet-stream")
               print(f"uploaded {release_name}")
+
+          _, uploaded = request("GET", f"{api}/releases/{release['id']}/assets")
+          expected_sizes = {release_name: asset.stat().st_size for asset, release_name in assets}
+          actual_sizes = {item.get("name"): int(item.get("size") or 0) for item in uploaded or []}
+          if actual_sizes != expected_sizes:
+              raise RuntimeError(f"Uploaded asset verification failed: expected {expected_sizes}, got {actual_sizes}")
+          checksum_lines = (release_dir / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
+          checksum_names = {line.split(None, 1)[1].lstrip("*") for line in checksum_lines if line.strip()}
+          if checksum_names != {"MousePointer_Portable.exe", "MousePointer_Installer.exe"}:
+              raise RuntimeError(f"Public checksum manifest has unexpected assets: {checksum_names}")
+          request("PATCH", f"{api}/releases/{release['id']}", {
+              "draft": False,
+              "make_latest": "true",
+          })
+          print(f"published verified release {tag}")

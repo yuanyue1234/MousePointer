@@ -23,6 +23,7 @@ $fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
 $releaseDir = Join-Path $root "release-assets"
 $sumFile = Join-Path $releaseDir "SHA256SUMS.txt"
+$localSumFile = Join-Path $releaseDir "SHA256SUMS.local.txt"
 $payloadRoot = Join-Path $root "build\package_payload"
 $payloadAssets = Join-Path $payloadRoot "assets"
 $runtimeBundles = Join-Path $root "runtime-bundles"
@@ -93,6 +94,7 @@ function Clear-ManagedReleaseOutputs {
     Remove-InWorkspace (Join-Path $releaseDir $fastFolderName)
     Remove-InWorkspace (Join-Path $releaseDir $fastZipFile)
     Remove-InWorkspace $sumFile
+    Remove-InWorkspace $localSumFile
     Remove-InWorkspace (Join-Path $distDir "_build")
     Remove-InWorkspace (Join-Path $distDir "错误记录.txt")
     Remove-InWorkspace (Join-Path $releaseDir "_build")
@@ -162,6 +164,7 @@ if ($PackageMode -in @("OneFile", "Both")) {
         Kind = "onefile"
         Path = $releaseExe
         ReleaseName = $exeFile
+        PublicName = "MousePointer_Portable.exe"
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
@@ -186,6 +189,7 @@ if ($PackageMode -in @("OneDir", "Both")) {
         Kind = "onedir-zip"
         Path = $releaseFastZip
         ReleaseName = $fastZipFile
+        PublicName = $null
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseFastZip).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
@@ -209,15 +213,20 @@ if ($PackageMode -in @("OneDir", "Both")) {
         Kind = "installer"
         Path = $releaseInstaller
         ReleaseName = $installerFile
+        PublicName = "MousePointer_Installer.exe"
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseInstaller).Length / 1MB, 2)
         SHA256 = $installerHash.Hash
     }
 }
 
-$sumLines = $results | ForEach-Object {
-    $name = $_.ReleaseName
+$sumLines = $results | Where-Object { $_.PublicName } | ForEach-Object {
+    $name = $_.PublicName
     "{0}  {1}" -f $_.SHA256, $name
 }
 [System.IO.File]::WriteAllLines($sumFile, [string[]]$sumLines, [System.Text.UTF8Encoding]::new($false))
+$localSumLines = $results | ForEach-Object {
+    "{0}  {1}" -f $_.SHA256, $_.ReleaseName
+}
+[System.IO.File]::WriteAllLines($localSumFile, [string[]]$localSumLines, [System.Text.UTF8Encoding]::new($false))
 
 $results | Format-Table -AutoSize
