@@ -9,7 +9,8 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
-from fluent_ui import MousePointerFluentWindow
+from fluent_ui import MousePointerFluentWindow, LightweightTrayApp
+import main as backend
 
 
 class ScheduleHarness(QObject):
@@ -101,6 +102,37 @@ class ScheduledApplyTests(unittest.TestCase):
         window.checkScheduledSwitch()
         window.applyScheduledScheme("A")
         window.backend.apply_library_scheme.assert_not_called()
+
+    def test_background_timer_retries_failed_sequence_item(self):
+        class EndLoop(BaseException):
+            pass
+        with (
+            mock.patch.object(backend, "acquire_background_lock", return_value=object()),
+            mock.patch.object(backend.core_switching.ScheduleStateCache, "load", return_value=([
+                {"mode": "timer", "interval_seconds": 30, "scheme": "A"}
+            ], {})),
+            mock.patch.object(backend.time, "monotonic", return_value=100),
+            mock.patch.object(backend.time, "sleep", side_effect=[None, EndLoop()]),
+            mock.patch.object(backend, "pick_scheduled_scheme", return_value="A") as pick,
+            mock.patch.object(backend, "apply_library_scheme", side_effect=[RuntimeError("failed"), None]),
+            mock.patch.object(backend, "log_error"),
+        ):
+            with self.assertRaises(EndLoop):
+                backend.run_background()
+            self.assertEqual([call.args[2] for call in pick.call_args_list], [0, 0])
+
+    def test_lightweight_tray_preserves_sequence_on_failure(self):
+        tray = mock.Mock(lastTimerAt=0.0, timerScheduleIndex=0)
+        tray.backend.load_schedule_state.return_value = ([{"mode": "timer", "interval_seconds": 30, "scheme": "A"}], {})
+        tray.backend.pick_scheduled_scheme.return_value = "A"
+        tray.backend.apply_library_scheme.side_effect = [RuntimeError("failed"), None]
+        with mock.patch("fluent_ui.time.monotonic", return_value=100):
+            LightweightTrayApp.checkScheduledSwitch(tray)
+            self.assertEqual(tray.timerScheduleIndex, 0)
+            self.assertEqual(tray.lastTimerAt, 0)
+            LightweightTrayApp.checkScheduledSwitch(tray)
+        self.assertEqual(tray.timerScheduleIndex, 1)
+        self.assertEqual(tray.lastTimerAt, 100)
 
 
 if __name__ == "__main__":

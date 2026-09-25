@@ -1646,12 +1646,12 @@ def run_pystray_tray() -> None:
                 continue
             if item.get("mode") == "timer":
                 interval = max(1, int(item.get("interval_seconds") or 0))
-                if time.time() - state["last_timer_at"] >= interval:
+                if time.monotonic() - state["last_timer_at"] >= interval:
                     scheme = pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), state["timer_index"], item.get("selected_schemes"))
-                    state["timer_index"] += 1
-                    state["last_timer_at"] = time.time()
                     if scheme:
                         apply_library_scheme(scheme)
+                        state["timer_index"] += 1
+                        state["last_timer_at"] = time.monotonic()
                 continue
             scheme = item.get("scheme", "")
             key = f"{now:%Y-%m-%d}|{item.get('time')}|{scheme}"
@@ -1731,12 +1731,12 @@ def run_background() -> None:
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if time.time() - last_timer_at >= interval:
+                    if time.monotonic() - last_timer_at >= interval:
                         scheme = pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), timer_index, item.get("selected_schemes"))
-                        timer_index += 1
-                        last_timer_at = time.time()
                         if scheme:
                             apply_library_scheme(scheme)
+                            timer_index += 1
+                            last_timer_at = time.monotonic()
                     continue
                 key = f"{now:%Y-%m-%d}|{item.get('time')}|{item.get('scheme')}"
                 if item.get("time") == now.strftime("%H:%M") and key != last_key:

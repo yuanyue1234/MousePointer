@@ -737,12 +737,12 @@ class LightweightTrayApp(QObject):
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if time.time() - self.lastTimerAt >= interval:
+                    if time.monotonic() - self.lastTimerAt >= interval:
                         scheme = self.backend.pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), self.timerScheduleIndex, item.get("selected_schemes"))
-                        self.timerScheduleIndex += 1
-                        self.lastTimerAt = time.time()
                         if scheme:
                             self.backend.apply_library_scheme(scheme)
+                            self.timerScheduleIndex += 1
+                            self.lastTimerAt = time.monotonic()
                             self.refreshMenu()
                     continue
                 scheme = item.get("scheme", "")

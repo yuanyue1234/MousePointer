@@ -126,6 +126,17 @@ try {
             $releaseSubdirectory
         )
 
+    if ($PackageMode -eq "Both") {
+        Invoke-Checked `
+            -Name "Verify hashes, ZIP and bundled runtimes" `
+            -FilePath $python `
+            -Arguments @(
+                (Join-Path $root "scripts\verify_release.py"),
+                $releaseDir,
+                "--version", $version,
+                "--output", (Join-Path $releaseDir "verification.json")
+            )
+    }
     Show-Summary $releaseDir
     Write-Ok "Package finished. Files are in $releaseDir."
 } catch {
