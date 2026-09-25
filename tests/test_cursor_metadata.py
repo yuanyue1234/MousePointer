@@ -392,6 +392,13 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_fresh_profile_does_not_claim_cursor_file_associations(self) -> None:
+        with mock.patch.object(backend, "load_settings", return_value={}):
+            self.assertFalse(backend.file_association_enabled())
+            self.assertFalse(backend.inf_file_association_enabled())
+        with mock.patch.object(backend, "load_settings", return_value={backend.CURSOR_FILE_ASSOCIATION_KEY: "1"}):
+            self.assertTrue(backend.file_association_enabled())
+
     def test_startup_diagnostics_are_opt_in_and_never_use_the_error_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app_data = Path(tmp)
@@ -484,10 +491,36 @@ class CursorMetadataTests(unittest.TestCase):
 
     def test_automatic_apply_does_not_replace_the_scheme_being_edited(self) -> None:
         window = mock.Mock()
+        window._scheduledApplyRunning = False
+        window.schemePage.taskRunning = False
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        caller = threading.get_ident()
+        workers = []
+
+        def apply(_scheme):
+            workers.append(threading.get_ident())
+            started.set()
+            release.wait(2)
+
+        window.backend.apply_library_scheme.side_effect = apply
+        window.scheduledApplyFinished.emit.side_effect = lambda _error: finished.set()
 
         MousePointerFluentWindow.applyScheduledScheme(window, "Scheduled")
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertTrue(window._scheduledApplyRunning)
+            window.refreshRuntimeStatus.assert_not_called()
+            MousePointerFluentWindow.applyScheduledScheme(window, "Duplicate")
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(3))
+        MousePointerFluentWindow.finishScheduledApply(window, ("", None, False))
 
+        self.assertNotEqual(workers, [caller])
         window.backend.apply_library_scheme.assert_called_once_with("Scheduled")
+        window.schemePage.invalidateLiveSizeRequests.assert_called_once_with()
         window.schemePage.schemeBox.setCurrentText.assert_not_called()
         window.schemePage.loadScheme.assert_not_called()
         window.refreshRuntimeStatus.assert_called_once_with()
@@ -552,18 +585,23 @@ class CursorMetadataTests(unittest.TestCase):
             def size_level_to_pixels(level):
                 return level * 16 + 16
 
-            def set_system_cursor_size(self, pixels):
+            def set_system_cursor_size(self, pixels, **_options):
                 self.calls.append(pixels)
                 if len(self.calls) == 1:
                     first_started.set()
                     release_first.wait(2)
+                return True
+
+            @staticmethod
+            def cursor_scheme_token():
+                return "scheme-a"
 
             @staticmethod
             def log_error(_title, _error):
                 raise AssertionError("unexpected size update failure")
 
         class Harness:
-            pass
+            invalidateLiveSizeRequests = SchemePage.invalidateLiveSizeRequests
 
         page = Harness()
         page.backend = FakeBackend()
@@ -571,10 +609,17 @@ class CursorMetadataTests(unittest.TestCase):
         page._sizeApplyLock = threading.Lock()
         page._pendingCursorSize = None
         page._sizeApplyWorkerRunning = False
+        page._sizeApplyGeneration = 0
+        page._sizeApplyCancel = None
+        page.sizeApplyTimer = mock.Mock()
+        page.cursorSizeFinished = mock.Mock()
+        page.liveSizeSwitch = mock.Mock()
 
+        SchemePage.queueLiveCursorSize(page, 32)
         SchemePage.applyCurrentCursorSize(page)
         self.assertTrue(first_started.wait(2))
         page.sizeLevel = 15
+        SchemePage.queueLiveCursorSize(page, 256)
         SchemePage.applyCurrentCursorSize(page)
         release_first.set()
         deadline = time.monotonic() + 2

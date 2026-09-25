@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -135,7 +137,6 @@ def _apply_cursor_size_live(pixels: int, *, write_cursor_key: bool) -> int:
         pass
     SPI_SETCURSORBASESIZE = 0x2029
     SPIF_UPDATEINIFILE = 0x01
-    SPIF_SENDCHANGE = 0x02
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     system_parameters_info = user32.SystemParametersInfoW
     system_parameters_info.argtypes = [
@@ -150,11 +151,11 @@ def _apply_cursor_size_live(pixels: int, *, write_cursor_key: bool) -> int:
         SPI_SETCURSORBASESIZE,
         0,
         ctypes.c_void_p(pixels),
-        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        SPIF_UPDATEINIFILE,
     ):
         raise ctypes.WinError(ctypes.get_last_error())
-    broadcast_cursor_change(120)
-    broadcast_cursor_change_for_area(r"SOFTWARE\Microsoft\Accessibility", 120)
+    # Notify only after the sized role handles have been installed. Broadcasting
+    # here exposes an intermediate state and waits for every top-level window.
     return pixels
 
 
@@ -175,8 +176,28 @@ def _update_applied_state_size(pixels: int) -> None:
             _log_error("记录实时鼠标大小失败", exc)
 
 
-def set_system_cursor_size(pixels: int) -> None:
+def cursor_scheme_token() -> str:
+    values = current_cursor_scheme_data()["values"]
+    values.pop("CursorBaseSize", None)
+    state = json.loads(APPLIED_STATE_FILE.read_text(encoding="utf-8")) if APPLIED_STATE_FILE.exists() else {}
+    # Size-only updates keep this generation; every scheme apply/restore replaces it.
+    identity = {"values": values, "generation": state.get("apply_generation", "")}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
+
+
+def set_system_cursor_size(
+    pixels: int,
+    *,
+    expected_token: str | None = None,
+    cancel_event: threading.Event | None = None,
+) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return False
     with cursor_apply_lock():
+        if expected_token is not None and cursor_scheme_token() != expected_token:
+            return False
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         previous_size = get_current_cursor_size()
         try:
             applied_size = _apply_cursor_size_live(pixels, write_cursor_key=True)
@@ -193,6 +214,7 @@ def set_system_cursor_size(pixels: int) -> None:
             raise
         _mark_cursor_state_uncertain(False)
         _update_applied_state_size(applied_size)
+        return True
 
 
 def broadcast_cursor_change(timeout_ms: int = 120) -> None:
@@ -347,6 +369,7 @@ def _write_applied_state(theme_name: str, files: dict[str, str], cursor_size_pix
         "files": dict(files),
         "cursor_size_pixels": int(cursor_size_pixels),
         "applied_at": datetime.now().isoformat(),
+        "apply_generation": uuid.uuid4().hex,
         "restored": bool(restored),
     })
 
@@ -566,26 +589,14 @@ def _set_system_cursors_from_registry(cursor_size_pixels: int | None = None) -> 
 
 
 def refresh_mouse_parameters(cursor_size_pixels: int | None = None) -> None:
-    user32 = ctypes.windll.user32
     spi_reloaded = _reload_cursors_with_spi()
     if cursor_size_pixels is not None:
         _set_system_cursors_from_registry(cursor_size_pixels)
     elif not spi_reloaded:
         _set_system_cursors_from_registry()
-    IDC_ARROW = 32512
-    IMAGE_CURSOR = 2
-    LR_SHARED = 0x8000
-    LR_DEFAULTSIZE = 0x0040
-    try:
-        hcursor = user32.LoadImageW(None, MAKEINTRESOURCE(IDC_ARROW), IMAGE_CURSOR, 0, 0, LR_SHARED | LR_DEFAULTSIZE)
-        if hcursor:
-            user32.DestroyCursor(hcursor)
-    except Exception:
-        pass
     broadcast_cursor_change()
-    hwnd = user32.GetForegroundWindow()
-    if hwnd:
-        user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0100)
+    if cursor_size_pixels is not None:
+        broadcast_cursor_change_for_area(r"SOFTWARE\Microsoft\Accessibility", 120)
 
 
 def MAKEINTRESOURCE(word: int) -> ctypes.c_void_p:

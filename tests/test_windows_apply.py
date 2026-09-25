@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -74,6 +76,80 @@ class WindowsCursorApplyTests(unittest.TestCase):
             windows.refresh_mouse_parameters(80)
 
         reload_sized.assert_called_once_with(80)
+        windll.user32.LoadImageW.assert_not_called()
+        windll.user32.DestroyCursor.assert_not_called()
+
+    def test_live_size_rechecks_scheme_after_waiting_for_system_lock(self) -> None:
+        waiting = threading.Event()
+        proceed = threading.Event()
+        token = ["scheme-a"]
+        outcome = []
+
+        @contextmanager
+        def delayed_lock():
+            waiting.set()
+            if not proceed.wait(2):
+                raise TimeoutError("test lock was not released")
+            yield
+
+        with (
+            mock.patch.object(windows, "cursor_apply_lock", delayed_lock),
+            mock.patch.object(windows, "cursor_scheme_token", side_effect=lambda: token[0]),
+            mock.patch.object(windows, "_apply_cursor_size_live") as apply_size,
+            mock.patch.object(windows, "refresh_mouse_parameters") as refresh,
+            mock.patch.object(windows, "_update_applied_state_size") as state,
+        ):
+            worker = threading.Thread(target=lambda: outcome.append(
+                windows.set_system_cursor_size(32, expected_token="scheme-a")
+            ))
+            worker.start()
+            try:
+                self.assertTrue(waiting.wait(2))
+                token[0] = "scheme-b"
+            finally:
+                proceed.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+
+        self.assertEqual(outcome, [False])
+        apply_size.assert_not_called()
+        refresh.assert_not_called()
+        state.assert_not_called()
+
+    def test_live_size_cancelled_while_waiting_never_writes_windows(self) -> None:
+        cancel = threading.Event()
+
+        @contextmanager
+        def cancelled_lock():
+            cancel.set()
+            yield
+
+        with (
+            mock.patch.object(windows, "cursor_apply_lock", cancelled_lock),
+            mock.patch.object(windows, "_apply_cursor_size_live") as apply_size,
+            mock.patch.object(windows, "refresh_mouse_parameters") as refresh,
+        ):
+            self.assertFalse(windows.set_system_cursor_size(80, cancel_event=cancel))
+        apply_size.assert_not_called()
+        refresh.assert_not_called()
+
+    def test_scheme_token_survives_live_resize_but_not_reapplying_same_scheme(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "current_applied.json"
+            size = [48]
+            with (
+                mock.patch.object(windows, "APPLIED_STATE_FILE", state_path),
+                mock.patch.object(windows, "current_cursor_scheme_data", side_effect=lambda: {
+                    "values": {"Arrow": {"value": "arrow.cur"}, "CursorBaseSize": {"value": size[0]}}
+                }),
+            ):
+                windows._write_applied_state("A", {"Arrow": "arrow.cur"}, 48)
+                before = windows.cursor_scheme_token()
+                size[0] = 80
+                windows._update_applied_state_size(80)
+                self.assertEqual(windows.cursor_scheme_token(), before)
+                windows._write_applied_state("A", {"Arrow": "arrow.cur"}, 80)
+                self.assertNotEqual(windows.cursor_scheme_token(), before)
 
     def test_live_size_update_resizes_current_cursor_handles(self) -> None:
         with (

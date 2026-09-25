@@ -93,7 +93,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.7.1"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 APP_PUBLISHER = "MousePointer"
@@ -267,7 +267,7 @@ def setting_enabled(key: str, default: bool = False) -> bool:
 
 
 def file_association_enabled() -> bool:
-    return setting_enabled(CURSOR_FILE_ASSOCIATION_KEY, default=True)
+    return setting_enabled(CURSOR_FILE_ASSOCIATION_KEY, default=False)
 
 
 def inf_file_association_enabled() -> bool:
@@ -2234,9 +2234,14 @@ def default_cursor_path(role_or_reg) -> Path | None:
     return core_windows.default_cursor_path(role_or_reg)
 
 
-def set_system_cursor_size(pixels: int) -> None:
+def cursor_scheme_token() -> str:
     _sync_windows_core()
-    core_windows.set_system_cursor_size(pixels)
+    return core_windows.cursor_scheme_token()
+
+
+def set_system_cursor_size(pixels: int, *, expected_token: str | None = None, cancel_event=None) -> bool:
+    _sync_windows_core()
+    return core_windows.set_system_cursor_size(pixels, expected_token=expected_token, cancel_event=cancel_event)
 
 
 def broadcast_cursor_change(timeout_ms: int = 120) -> None:

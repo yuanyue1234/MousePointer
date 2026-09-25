@@ -74,6 +74,7 @@ class GuiCommandBridge(QObject):
 
 class MousePointerFluentWindow(FluentWindow):
     updateInfoReady = Signal(object)
+    scheduledApplyFinished = Signal(object)
 
     def __init__(self, backend, start_hidden: bool = False):
         super().__init__()
@@ -88,6 +89,9 @@ class MousePointerFluentWindow(FluentWindow):
         self.lastScheduleKey = ""
         self.lastTimerAt = 0.0
         self.timerScheduleIndex = 0
+        self._scheduledApplyRunning = False
+        self._scheduledRetryAt = 0.0
+        self.scheduledApplyFinished.connect(self.finishScheduledApply)
         self.availableUpdateInfo: dict | None = None
         self.updateBadge = None
         self.updateCheckStarted = False
@@ -339,9 +343,35 @@ class MousePointerFluentWindow(FluentWindow):
         self.refreshTrayMenu()
 
     def applyScheduledScheme(self, scheme: str, *, last_key: str | None = None, timer_applied: bool = False):
-        if not scheme:
+        if not scheme or self._scheduledApplyRunning or self.schemePage.taskRunning:
             return
-        self.backend.apply_library_scheme(scheme)
+        self.schemePage.invalidateLiveSizeRequests()
+        self._scheduledApplyRunning = True
+
+        def work():
+            error = ""
+            try:
+                self.backend.apply_library_scheme(scheme)
+            except Exception as exc:
+                error = str(exc)
+                self.backend.log_error("Fluent 后台切换失败", exc)
+            self.scheduledApplyFinished.emit((error, last_key, timer_applied))
+
+        threading.Thread(target=work, name="scheduled-cursor-apply", daemon=False).start()
+
+    def finishScheduledApply(self, result) -> None:
+        error, last_key, timer_applied = result
+        self._scheduledApplyRunning = False
+        if error:
+            self._scheduledRetryAt = time.monotonic() + 5
+            self.schemePage.showWarn("自动切换失败", str(error))
+        else:
+            self._scheduledRetryAt = 0.0
+            if last_key is not None:
+                self.lastScheduleKey = last_key
+            if timer_applied:
+                self.lastTimerAt = time.monotonic()
+                self.timerScheduleIndex += 1
         self.refreshRuntimeStatus()
 
     def createTrayIcon(self):
@@ -463,6 +493,8 @@ class MousePointerFluentWindow(FluentWindow):
         self.close()
 
     def checkScheduledSwitch(self):
+        if self._scheduledApplyRunning or self.schemePage.taskRunning or time.monotonic() < self._scheduledRetryAt:
+            return
         try:
             schedule_items, week_items = self.scheduleStateCache.load()
             if not schedule_items and not week_items:
@@ -475,6 +507,8 @@ class MousePointerFluentWindow(FluentWindow):
             if self.scheduleTimer.interval() != target_interval:
                 self.scheduleTimer.setInterval(target_interval)
             for item in schedule_items:
+                if self._scheduledApplyRunning:
+                    return
                 if item.get("mode") == "input":
                     state = self.backend.current_input_state()
                     scheme = item.get(f"{state}_scheme", "")
@@ -483,14 +517,11 @@ class MousePointerFluentWindow(FluentWindow):
                         picked = self.backend.resolve_input_switch_scheme(item, state)
                         if picked:
                             self.applyScheduledScheme(picked, last_key=key)
-                        self.lastScheduleKey = key
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if __import__("time").time() - self.lastTimerAt >= interval:
+                    if time.monotonic() - self.lastTimerAt >= interval:
                         scheme = self.backend.pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), self.timerScheduleIndex, item.get("selected_schemes"))
-                        self.timerScheduleIndex += 1
-                        self.lastTimerAt = __import__("time").time()
                         if scheme:
                             self.applyScheduledScheme(scheme, timer_applied=True)
                     continue
@@ -500,15 +531,15 @@ class MousePointerFluentWindow(FluentWindow):
                     picked = self.backend.pick_scheduled_scheme(scheme, item.get("order", "顺序"), 0)
                     if picked:
                         self.applyScheduledScheme(picked, last_key=key)
-                    self.lastScheduleKey = key
                     return
+            if self._scheduledApplyRunning:
+                return
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != self.lastScheduleKey:
                 picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else self.backend.pick_scheduled_scheme(scheme)
                 if picked:
                     self.applyScheduledScheme(picked, last_key=key)
-                self.lastScheduleKey = key
         except Exception as exc:
             self.backend.log_error("Fluent 后台切换失败", exc)
 
@@ -593,6 +624,12 @@ class MousePointerFluentWindow(FluentWindow):
                     self.show()
                     event.ignore()
                     return
+            self.scheduleTimer.stop()
+            self.schemePage.invalidateLiveSizeRequests()
+            if self._scheduledApplyRunning or self.schemePage.taskRunning or self.schemePage.hasPendingCursorSize():
+                event.ignore()
+                QTimer.singleShot(50, self.close)
+                return
             if mode == "background":
                 self.backend.start_background_process()
             if self.trayIcon:

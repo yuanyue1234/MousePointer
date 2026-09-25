@@ -1,6 +1,8 @@
 param(
     [ValidateSet("OneFile", "OneDir", "Both")]
-    [string]$PackageMode = "Both"
+    [string]$PackageMode = "Both",
+    [ValidatePattern('^(v[0-9]+\.[0-9]+\.[0-9]+)?$')]
+    [string]$ReleaseSubdirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +24,9 @@ $fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A
 $fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
 $releaseDir = Join-Path $root "release-assets"
+if ($ReleaseSubdirectory) {
+    $releaseDir = Join-Path $releaseDir $ReleaseSubdirectory
+}
 $sumFile = Join-Path $releaseDir "SHA256SUMS.txt"
 $localSumFile = Join-Path $releaseDir "SHA256SUMS.local.txt"
 $payloadRoot = Join-Path $root "build\package_payload"
@@ -42,10 +47,12 @@ function Remove-InWorkspace {
     param([string]$Path)
     $fullRoot = [System.IO.Path]::GetFullPath($root).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
     $fullPath = [System.IO.Path]::GetFullPath($Path)
-    if (-not $fullPath.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $fullPath.StartsWith($fullRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to remove outside workspace: $fullPath"
     }
-    Remove-Item -LiteralPath $fullPath -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fullPath) {
+        Remove-Item -LiteralPath $fullPath -Recurse -Force
+    }
 }
 
 function New-PackagePayload {
@@ -136,7 +143,8 @@ function Invoke-PyInstaller {
     }
 }
 
-Get-Process -Name $exeName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# Do not terminate an installed manager (or lose an unsaved editor) just because
+# its process name matches the build. Locked outputs should fail visibly.
 New-Item -ItemType Directory -Force -Path $distDir, $releaseDir | Out-Null
 Clear-ManagedReleaseOutputs
 New-PackagePayload

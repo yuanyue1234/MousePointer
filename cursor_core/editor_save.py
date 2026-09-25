@@ -26,6 +26,7 @@ class EditorSaveRequest:
     cursor_size: int
     notify: bool = False
     task_id: str = ""
+    persist_cursor_size: bool = True
 
     def with_revision(self, revision: int) -> EditorSaveRequest:
         return replace(self, expected_revision=revision)
@@ -113,8 +114,9 @@ def persist_editor_save(
             "extras": extras,
             "hotspots": {reg: [point[0], point[1]] for reg, point in request.hotspots},
             "source_files": source_files,
-            "cursor_size_pixels": int(request.cursor_size),
         }
+        if request.persist_cursor_size:
+            manifest["cursor_size_pixels"] = int(request.cursor_size)
         snapshot = commit_prepared_scheme(
             request.library,
             request.key,

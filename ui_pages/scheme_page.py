@@ -10,7 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
@@ -91,6 +91,8 @@ LOADING_SCHEME_LABEL = "正在加载方案..."
 
 
 class SchemePage(QWidget):
+    cursorSizeFinished = Signal(object)
+
     def __init__(
         self,
         backend,
@@ -137,6 +139,7 @@ class SchemePage(QWidget):
         self._saveActions: dict[str, tuple[object, object | None]] = {}
         self.current_preview = "Arrow"
         self.sizeLevel = 3
+        self._persistCursorSize = False
         self._schemeNamesCache: list[str] | None = None
         self._allSchemeNamesCache: list[str] | None = None
         self._schemeDisplayNameCache: dict[str, str] = {}
@@ -158,8 +161,11 @@ class SchemePage(QWidget):
         self.currentTaskCancel: threading.Event | None = None
         self.taskRunning = False
         self._sizeApplyLock = threading.Lock()
-        self._pendingCursorSize: int | None = None
+        self._pendingCursorSize: tuple[int, int, str, threading.Event] | None = None
+        self._sizeApplyGeneration = 0
+        self._sizeApplyCancel: threading.Event | None = None
         self._sizeApplyWorkerRunning = False
+        self.cursorSizeFinished.connect(self.finishCursorSize)
         self.animationTimer = QTimer(self)
         self.animationTimer.timeout.connect(self.nextAnimationFrame)
         self.sizeApplyTimer = QTimer(self)
@@ -433,13 +439,16 @@ class SchemePage(QWidget):
         size_row.addWidget(self.sizeText)
         self.liveSizeSwitch = SwitchButton()
         self.liveSizeSwitch.setChecked(False)
-        self.liveSizeSwitch.setToolTip("开启后调整大小会立即写入 Windows")
+        self.liveSizeSwitch.setToolTip("开启后，加减大小会调整当前 Windows 方案")
         right_layout.addLayout(size_row)
         live_size_row = QHBoxLayout()
         live_size_row.addWidget(BodyLabel("实时更新鼠标大小"))
         live_size_row.addStretch(1)
         live_size_row.addWidget(self.liveSizeSwitch)
         right_layout.addLayout(live_size_row)
+        self.liveSizeStatus = CaptionLabel("实时关闭：调整仅保存到当前编辑方案")
+        self.liveSizeStatus.setWordWrap(True)
+        right_layout.addWidget(self.liveSizeStatus)
 
         self.largePreview = PreviewPane()
         right_layout.addWidget(self.largePreview, 1)
@@ -555,6 +564,7 @@ class SchemePage(QWidget):
         self.leftWorkSplitter.splitterMoved.connect(self.onReplacementSplitterMoved)
         self.sizeMinusButton.clicked.connect(lambda: self.changeSizeLevel(-1))
         self.sizePlusButton.clicked.connect(lambda: self.changeSizeLevel(1))
+        self.sizeProgress.valueChanged.connect(lambda value: self.changeSizeLevel(value - self.sizeLevel))
         self.liveSizeSwitch.checkedChanged.connect(self.onLiveSizeChanged)
         self.onSizeChanged(self.sizeLevel)
         blocked = self.schemeBox.blockSignals(True)
@@ -989,6 +999,9 @@ class SchemePage(QWidget):
         self.updateFirstRunState()
 
     def clearSelection(self):
+        self.invalidateLiveSizeRequests()
+        self._persistCursorSize = False
+        self.setSizeLevel(self.backend.pixels_to_size_level(self.backend.get_current_cursor_size()), apply_live=False)
         self.selected.clear()
         self.hotspots.clear()
         self.extraFiles = []
@@ -1005,6 +1018,8 @@ class SchemePage(QWidget):
     def loadScheme(self, name: str):
         if not name or name.strip() == LOADING_SCHEME_LABEL:
             return
+        self.invalidateLiveSizeRequests()
+        self.liveSizeSwitch.setToolTip("开启后，加减大小会调整当前 Windows 方案")
         self.syncSchemePicker(name)
         self.loadingScheme = True
         try:
@@ -1029,8 +1044,9 @@ class SchemePage(QWidget):
                 for generated, source in snapshot.source_files.items()
             }
             saved_size = manifest.get("cursor_size_pixels")
-            if saved_size is not None:
-                self.setSizeLevel(self.backend.pixels_to_size_level(saved_size), apply_live=False)
+            self._persistCursorSize = saved_size is not None
+            resolved_size = saved_size if saved_size is not None else self.backend.get_current_cursor_size()
+            self.setSizeLevel(self.backend.pixels_to_size_level(resolved_size), apply_live=False)
             self.resetEditorHistory()
             for reg, row in self.rows.items():
                 row.setPath(self.selected.get(reg))
@@ -1224,6 +1240,7 @@ class SchemePage(QWidget):
             hotspots=tuple((reg_name, (float(point[0]), float(point[1]))) for reg_name, point in self.hotspots.items()),
             resource_sources=tuple((key, Path(path)) for key, path in self.resourceSources.items()),
             cursor_size=self.backend.size_level_to_pixels(self.sizeLevel),
+            persist_cursor_size=self._persistCursorSize,
             notify=notify,
         )
 
@@ -1632,32 +1649,60 @@ class SchemePage(QWidget):
         if hasattr(self, "sizePlusButton"):
             self.sizePlusButton.setEnabled(self.sizeLevel < 15)
         if apply_live and getattr(self, "liveSizeSwitch", None) and self.liveSizeSwitch.isChecked():
-            self.sizeApplyTimer.start(120)
+            self.queueLiveCursorSize(pixels)
         self.updateLargePreview(self.current_preview)
 
     def onSizeChanged(self, value: int):
         self.setSizeLevel(value, apply_live=True)
 
     def onLiveSizeChanged(self, checked: bool):
-        if checked:
-            self.sizeApplyTimer.start(0)
-            return
+        # Arming the switch must not apply a different editor scheme's saved size.
+        self.invalidateLiveSizeRequests()
+        self.liveSizeSwitch.setToolTip("开启后，加减大小会调整当前 Windows 方案")
+        if hasattr(self, "liveSizeStatus"):
+            self.liveSizeStatus.setText("实时开启：调整当前 Windows 光标，同时保存编辑方案大小" if checked else "实时关闭：调整仅保存到当前编辑方案")
+
+    def invalidateLiveSizeRequests(self) -> None:
         self.sizeApplyTimer.stop()
         with self._sizeApplyLock:
+            self._sizeApplyGeneration += 1
+            if self._sizeApplyCancel is not None:
+                self._sizeApplyCancel.set()
             self._pendingCursorSize = None
 
     def changeSizeLevel(self, delta: int):
+        if max(1, min(15, self.sizeLevel + delta)) == self.sizeLevel:
+            return
+        self._persistCursorSize = True
         self.onSizeChanged(self.sizeLevel + delta)
         scheme_dir = self.currentSchemeDir()
         if scheme_dir is not None and (scheme_dir / "scheme.json").is_file():
             self.autoSaveCurrentScheme()
 
-    def applyCurrentCursorSize(self) -> None:
-        pixels = self.backend.size_level_to_pixels(self.sizeLevel)
-
+    def queueLiveCursorSize(self, pixels: int) -> None:
+        self.invalidateLiveSizeRequests()
+        self.liveSizeSwitch.setToolTip(f"正在更新当前 Windows 方案：{pixels}px")
+        if hasattr(self, "liveSizeStatus"):
+            self.liveSizeStatus.setText(f"正在将当前 Windows 光标调整为 {pixels}px…")
+        try:
+            token = self.backend.cursor_scheme_token()
+        except Exception as exc:
+            self.backend.log_error("Fluent 读取当前鼠标方案失败", exc)
+            self.showWarn("实时大小未更新", str(exc))
+            return
         with self._sizeApplyLock:
-            self._pendingCursorSize = pixels
-            if self._sizeApplyWorkerRunning:
+            cancel = threading.Event()
+            self._sizeApplyCancel = cancel
+            self._pendingCursorSize = (self._sizeApplyGeneration, pixels, token, cancel)
+        self.sizeApplyTimer.start(120)
+
+    def hasPendingCursorSize(self) -> bool:
+        with self._sizeApplyLock:
+            return self._sizeApplyWorkerRunning or self._pendingCursorSize is not None
+
+    def applyCurrentCursorSize(self) -> None:
+        with self._sizeApplyLock:
+            if self._sizeApplyWorkerRunning or self._pendingCursorSize is None:
                 return
             self._sizeApplyWorkerRunning = True
 
@@ -1667,16 +1712,36 @@ class SchemePage(QWidget):
                     target = self._pendingCursorSize
                     self._pendingCursorSize = None
                 if target is not None:
+                    generation, pixels, token, cancel = target
+                    error = ""
                     try:
-                        self.backend.set_system_cursor_size(target)
+                        applied = self.backend.set_system_cursor_size(pixels, expected_token=token, cancel_event=cancel)
                     except Exception as exc:
+                        applied = False
+                        error = str(exc)
                         self.backend.log_error("Fluent 实时调整鼠标大小失败", exc)
+                    self.cursorSizeFinished.emit((generation, pixels, applied, error))
                 with self._sizeApplyLock:
                     if self._pendingCursorSize is None:
                         self._sizeApplyWorkerRunning = False
                         return
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="cursor-size", daemon=False).start()
+
+    def finishCursorSize(self, result) -> None:
+        generation, pixels, applied, error = result
+        if generation != self._sizeApplyGeneration or not self.liveSizeSwitch.isChecked():
+            return
+        if error:
+            self.liveSizeSwitch.setToolTip("实时大小更新失败")
+            self.showWarn("实时大小未更新", error)
+        elif not applied:
+            self.liveSizeSwitch.setToolTip("系统方案已切换，请重新调整大小")
+            self.showWarn("实时大小未更新", "系统方案已切换，请重新调整大小。")
+        else:
+            self.liveSizeSwitch.setToolTip(f"当前 Windows 方案已设为 {pixels}px")
+        if hasattr(self, "liveSizeStatus"):
+            self.liveSizeStatus.setText(self.liveSizeSwitch.toolTip())
 
     def pickFileForRole(self, reg_name: str):
         file_name = self.open_file_name(
@@ -2044,10 +2109,13 @@ class SchemePage(QWidget):
             return
         if not self.confirmApplyOnce():
             return
+        self.invalidateLiveSizeRequests()
+        self._persistCursorSize = True
         theme = self.backend.sanitize_name(self.schemeBox.currentText() or "当前方案")
         pixels = self.backend.size_level_to_pixels(self.sizeLevel)
 
         def after_saved(snapshot):
+            self.invalidateLiveSizeRequests()
             def work():
                 files = {
                     reg_name: str(snapshot.scheme_dir / relative)
@@ -2346,6 +2414,7 @@ class SchemePage(QWidget):
         )
 
     def restoreCursor(self):
+        self.invalidateLiveSizeRequests()
         self.runTask("正在恢复鼠标方案", self.backend.restore_cursor_backup, lambda _value: self.showInfo("已恢复", "已恢复应用前鼠标方案"))
 
     def installerIcon(self, package_dir: Path, source: Path | None = None) -> Path | None:
@@ -2470,6 +2539,9 @@ class SchemePage(QWidget):
             self.showError("恢复失败", exc)
 
     def runTask(self, title: str, func, on_done, *, with_progress: bool = False, cancellable: bool = False):
+        if self.taskRunning:
+            self.showWarn("任务正在进行", "请等待当前操作完成后再试。")
+            return
         self.taskRunning = True
         self.applyButton.setEnabled(False)
         self.buildButton.setEnabled(False)
@@ -2501,7 +2573,7 @@ class SchemePage(QWidget):
                 self.backend.log_error(title, exc)
                 signal.failed.emit(str(exc))
 
-        threading.Thread(target=target, daemon=True).start()
+        threading.Thread(target=target, name="scheme-task", daemon=False).start()
 
     def cancelCurrentTask(self) -> None:
         if self.currentTaskCancel is not None:

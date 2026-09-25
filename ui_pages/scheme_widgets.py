@@ -70,15 +70,51 @@ class DropArea(CardWidget):
 
 
 class SegmentedSizeBar(QWidget):
+    valueChanged = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.value = 3
         self.setFixedHeight(20)
         self.setMinimumWidth(180)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("鼠标大小")
+        self.setToolTip("点击或拖动调整大小，也可用左右方向键")
 
     def setValue(self, value: int) -> None:
         self.value = max(1, min(15, int(value)))
         self.update()
+
+    def chooseValue(self, value: int) -> None:
+        value = max(1, min(15, value))
+        if value != self.value:
+            self.setValue(value)
+            self.valueChanged.emit(value)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.chooseValue(int(event.position().x() * 15 / max(1, self.width())) + 1)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.LeftButton:
+            self.chooseValue(int(event.position().x() * 15 / max(1, self.width())) + 1)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        targets = {Qt.Key_Left: self.value - 1, Qt.Key_Down: self.value - 1,
+                   Qt.Key_Right: self.value + 1, Qt.Key_Up: self.value + 1,
+                   Qt.Key_Home: 1, Qt.Key_End: 15}
+        if event.key() in targets:
+            self.chooseValue(targets[event.key()])
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)

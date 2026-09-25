@@ -64,6 +64,20 @@ class EditorSaveTests(unittest.TestCase):
             self.assertEqual((result.snapshot.scheme_dir / generated_name).read_bytes(), b"original")
             self.assertEqual((result.snapshot.scheme_dir / source_name).read_bytes(), b"original")
 
+    def test_legacy_save_does_not_persist_fallback_size_until_explicitly_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "arrow.cur"
+            source.write_bytes(b"cursor")
+            request = replace(self.request(root, source), cursor_size=256, persist_cursor_size=False)
+            first = persist_editor_save(request, ROLE_BY_REG, copy_converter)
+            self.assertNotIn("cursor_size_pixels", first.snapshot.manifest)
+
+            changed = replace(request, expected_revision=first.snapshot.revision,
+                              cursor_size=48, persist_cursor_size=True)
+            second = persist_editor_save(changed, ROLE_BY_REG, copy_converter)
+            self.assertEqual(second.snapshot.manifest["cursor_size_pixels"], 48)
+
     def test_stale_background_save_cannot_overwrite_newer_revision(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
