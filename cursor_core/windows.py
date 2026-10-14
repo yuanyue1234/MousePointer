@@ -130,13 +130,11 @@ def _apply_cursor_size_live(pixels: int, *, write_cursor_key: bool) -> int:
     if write_cursor_key:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors", 0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, pixels)
-    try:
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
-            winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, cursor_size_level(pixels))
-    except Exception:
-        pass
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, cursor_size_level(pixels))
     SPI_SETCURSORBASESIZE = 0x2029
     SPIF_UPDATEINIFILE = 0x01
+    SPIF_SENDCHANGE = 0x02
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     system_parameters_info = user32.SystemParametersInfoW
     system_parameters_info.argtypes = [
@@ -151,11 +149,11 @@ def _apply_cursor_size_live(pixels: int, *, write_cursor_key: bool) -> int:
         SPI_SETCURSORBASESIZE,
         0,
         ctypes.c_void_p(pixels),
-        SPIF_UPDATEINIFILE,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
     ):
         raise ctypes.WinError(ctypes.get_last_error())
-    # Notify only after the sized role handles have been installed. Broadcasting
-    # here exposes an intermediate state and waits for every top-level window.
+    broadcast_cursor_change()
+    broadcast_cursor_change_for_area(r"SOFTWARE\Microsoft\Accessibility", 120)
     return pixels
 
 
@@ -201,11 +199,9 @@ def set_system_cursor_size(
         previous_size = get_current_cursor_size()
         try:
             applied_size = _apply_cursor_size_live(pixels, write_cursor_key=True)
-            refresh_mouse_parameters(applied_size)
         except Exception:
             try:
                 _apply_cursor_size_live(previous_size, write_cursor_key=True)
-                refresh_mouse_parameters(previous_size)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
@@ -433,7 +429,6 @@ def restore_cursor_backup() -> None:
             except (TypeError, ValueError):
                 restored_size = get_current_cursor_size()
             _write_cursor_values(restored_values)
-            _apply_cursor_size_live(restored_size, write_cursor_key=True)
             refresh_mouse_parameters(restored_size)
             restored_name = str(restored_values.get("", {}).get("value", "") or "")
             _write_applied_state(restored_name, restored_files, restored_size, restored=True)
@@ -443,7 +438,6 @@ def restore_cursor_backup() -> None:
                 rollback_size = normalize_cursor_size(
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
-                _apply_cursor_size_live(rollback_size, write_cursor_key=True)
                 refresh_mouse_parameters(rollback_size)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
@@ -493,7 +487,6 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
                 winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size_to_apply)
                 for role in CURSOR_ROLES:
                     winreg.SetValueEx(key, role.reg_name, 0, winreg.REG_EXPAND_SZ, effective_files[role.reg_name])
-            _apply_cursor_size_live(size_to_apply, write_cursor_key=True)
             refresh_mouse_parameters(size_to_apply)
             _write_applied_state(theme_name, effective_files, size_to_apply)
         except Exception:
@@ -502,7 +495,6 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
                 rollback_size = normalize_cursor_size(
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
-                _apply_cursor_size_live(rollback_size, write_cursor_key=True)
                 refresh_mouse_parameters(rollback_size)
                 _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
@@ -590,13 +582,13 @@ def _set_system_cursors_from_registry(cursor_size_pixels: int | None = None) -> 
 
 def refresh_mouse_parameters(cursor_size_pixels: int | None = None) -> None:
     spi_reloaded = _reload_cursors_with_spi()
-    if cursor_size_pixels is not None:
-        _set_system_cursors_from_registry(cursor_size_pixels)
-    elif not spi_reloaded:
+    if not spi_reloaded:
         _set_system_cursors_from_registry()
-    broadcast_cursor_change()
+    # Apply size last so reloading the scheme cannot overwrite it.
     if cursor_size_pixels is not None:
-        broadcast_cursor_change_for_area(r"SOFTWARE\Microsoft\Accessibility", 120)
+        _apply_cursor_size_live(cursor_size_pixels, write_cursor_key=True)
+    else:
+        broadcast_cursor_change()
 
 
 def MAKEINTRESOURCE(word: int) -> ctypes.c_void_p:
