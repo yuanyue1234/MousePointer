@@ -202,7 +202,6 @@ def set_system_cursor_size(
         except Exception:
             try:
                 _apply_cursor_size_live(previous_size, write_cursor_key=True)
-                _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
                 if _log_error:
@@ -439,7 +438,6 @@ def restore_cursor_backup() -> None:
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
                 refresh_mouse_parameters(rollback_size)
-                _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
                 if _log_error:
@@ -496,7 +494,6 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
                     before.get("values", {}).get("CursorBaseSize", {}).get("value", DEFAULT_CURSOR_SIZE)
                 )
                 refresh_mouse_parameters(rollback_size)
-                _mark_cursor_state_uncertain(False)
             except Exception as rollback_error:
                 _mark_cursor_state_uncertain(True)
                 if _log_error:
