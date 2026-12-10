@@ -22,5 +22,6 @@ pub mod scheme_store;
 #[cfg(windows)]
 pub mod shell_associations;
 pub mod switching;
+pub mod update;
 #[cfg(windows)]
 pub mod windows;

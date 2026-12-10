@@ -15,6 +15,7 @@ use mousepointer::{
     shell_associations::{
         JsonAssociationSettingsStore, ShellAssociationService, Win32ClassRegistry,
     },
+    update::{self, CurlTransport, ReleaseAsset},
 };
 
 type Associations = ShellAssociationService<Win32ClassRegistry, JsonAssociationSettingsStore>;
@@ -26,6 +27,8 @@ pub struct SettingsView {
     inf_assoc: bool,
     result: Option<String>,
     selected_key: Option<String>,
+    update_asset: Option<ReleaseAsset>,
+    update_busy: bool,
 }
 
 impl SettingsView {
@@ -46,6 +49,8 @@ impl SettingsView {
                 .unwrap_or(false),
             result: None,
             selected_key: None,
+            update_asset: None,
+            update_busy: false,
         }
     }
 
@@ -86,6 +91,70 @@ impl SettingsView {
             let _ = view.update(cx, |view, cx| {
                 view.result =
                     Some(outcome.map_or_else(|error| error, |()| "已更新切换计划".into()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn update_release(&mut self, download: bool, cx: &mut Context<Self>) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        let asset = if download {
+            self.update_asset.clone()
+        } else {
+            None
+        };
+        self.result = Some(
+            if asset.is_some() {
+                "正在下载更新…"
+            } else {
+                "正在检查更新…"
+            }
+            .into(),
+        );
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let transport = CurlTransport::new();
+            if let Some(asset) = asset {
+                let path =
+                    CursorStoragePaths::default_from_env().map_err(|error| error.to_string())?;
+                let directory = path.app_data.join("updates");
+                let file = update::download_asset(&asset, &directory, &transport)
+                    .map_err(|error| error.to_string())?;
+                return Ok((format!("校验通过，文件已保存到 {}", file.display()), None));
+            }
+            let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+            let name = exe
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let check = update::check_latest_release(
+                &transport,
+                update::CURRENT_VERSION,
+                update::detect_flavor(name),
+            )
+            .map_err(|error| error.to_string())?;
+            let status = if check.available {
+                format!("发现版本 {}\n{}", check.tag, check.notes)
+            } else {
+                format!("当前版本 {}，没有可下载的更新", update::CURRENT_VERSION)
+            };
+            Ok::<_, String>((status, check.asset))
+        });
+        cx.spawn(async move |view, cx| {
+            let outcome = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.update_busy = false;
+                match outcome {
+                    Ok((message, asset)) => {
+                        view.result = Some(message);
+                        view.update_asset = asset;
+                    }
+                    Err(error) => view.result = Some(error),
+                }
                 cx.notify();
             });
         })
@@ -222,6 +291,16 @@ impl Render for SettingsView {
                         view.associate(true, *checked, cx)
                     })),
             )
+            .children((!self.update_busy).then(|| {
+                let download = self.update_asset.is_some();
+                Button::new("release-update")
+                    .label(if download {
+                        "下载更新"
+                    } else {
+                        "检查更新"
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| view.update_release(download, cx)))
+            }))
             .children(
                 self.result
                     .as_ref()

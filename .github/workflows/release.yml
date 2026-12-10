@@ -31,6 +31,22 @@ jobs:
         run: |
           .\scripts\build_portable.ps1 -PackageMode Both
 
+      - name: Build Rust Windows packages
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release tag $env:GITHUB_REF_NAME" }
+          $env:MOUSEPOINTER_RELEASE_VERSION = $version
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Rust" }
+          rustup override set 1.100.1
+          if ($LASTEXITCODE -ne 0) { throw "Could not select Rust" }
+          $output = Join-Path $PWD 'rust-release-assets'
+          .\scripts\build_rust_portable.ps1 -OutputDirectory $output
+          $iscc = & pwsh -NoProfile -File .\scripts\prepare_inno_setup.ps1 | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "Could not prepare Inno Setup" }
+          .\scripts\build_rust_installer.ps1 -PortableExe "$output/MousePointer_Rust_Portable.exe" -Iscc $iscc -Version $version -OutputDirectory $output
+
       - name: Publish GitHub Release
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -38,6 +54,7 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         shell: python
         run: |
+          import hashlib
           import json
           import os
           import urllib.error
@@ -101,6 +118,7 @@ jobs:
               "- MousePointer_Installer.exe: Windows installer registered in Installed apps.\n"
               "- MousePointer_Portable.exe: single-file portable executable.\n"
               "- SHA256SUMS.txt: hashes for the two public executables.\n\n"
+              "- MousePointer_Rust_Portable.exe and MousePointer_Rust_Installer.exe: native Windows migration builds, each with a SHA-256 sidecar.\n\n"
               "Known limit: Windows 10 and multiple-DPI physical-device checks remain separate manual acceptance gates."
           )
           _, release = request("POST", f"{api}/releases", {
@@ -125,6 +143,15 @@ jobs:
               (installer_candidates[0], "MousePointer_Installer.exe"),
               (release_dir / "SHA256SUMS.txt", "SHA256SUMS.txt"),
           ]
+          rust_release_dir = Path("rust-release-assets")
+          rust_names = ("MousePointer_Rust_Portable.exe", "MousePointer_Rust_Installer.exe")
+          for name in rust_names:
+              exe = rust_release_dir / name
+              sidecar = rust_release_dir / f"{name}.sha256"
+              expected = f"{hashlib.sha256(exe.read_bytes()).hexdigest()} *{name}"
+              if sidecar.read_text(encoding="ascii").strip() != expected:
+                  raise RuntimeError(f"Rust checksum validation failed for {name}")
+              assets.extend([(exe, exe.name), (sidecar, sidecar.name)])
           for asset, release_name in assets:
               if not asset.exists():
                   raise FileNotFoundError(asset)
