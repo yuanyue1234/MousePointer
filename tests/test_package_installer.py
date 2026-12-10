@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -70,6 +71,23 @@ class CursorPackageInstallerTests(unittest.TestCase):
                 json.loads((package / CURSOR_PACKAGE_MANIFEST).read_text(encoding="utf-8"))["package_id"],
             )
 
+    def test_blank_display_names_use_the_validated_package_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = self._package(root)
+            manifest_path = package / CURSOR_PACKAGE_MANIFEST
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for index, blank in enumerate(("", None, " ", "\t", "\u3000")):
+                with self.subTest(blank=blank):
+                    manifest["name"] = blank
+                    identity = {key: value for key, value in manifest.items() if key != "package_id"}
+                    manifest["package_id"] = hashlib.sha256(
+                        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest()
+                    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+                    result = register_cursor_package(package, root / f"target-{index}")
+                    self.assertEqual(result.snapshot.name, "sample-key")
+
     def test_changed_installed_content_does_not_false_match_package_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,8 +133,6 @@ class CursorPackageInstallerTests(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["fingerprints"].pop(manifest["files"]["Arrow"])
             identity = {key: value for key, value in manifest.items() if key != "package_id"}
-            import hashlib
-
             manifest["package_id"] = hashlib.sha256(
                 json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()

@@ -152,7 +152,7 @@ def _register_cursor_package_unlocked(
     package_id = str(manifest["package_id"])
     base_key = _safe_key(str(manifest.get("key") or manifest.get("name") or "我的鼠标样式"))
     prepared_manifest = {
-        "name": str(manifest.get("name") or key),
+        "name": str(manifest.get("name") or "").strip() or base_key,
         "files": dict(manifest.get("files") or {}),
         "extras": list(manifest.get("extras") or []),
         "hotspots": dict(manifest.get("hotspots") or {}),
