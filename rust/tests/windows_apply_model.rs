@@ -15,7 +15,12 @@ enum Step {
     RefreshRestored,
 }
 
-const APPLY_PRE: &[Step] = &[Step::Validate, Step::CopyAssets, Step::Snapshot, Step::SaveBackup];
+const APPLY_PRE: &[Step] = &[
+    Step::Validate,
+    Step::CopyAssets,
+    Step::Snapshot,
+    Step::SaveBackup,
+];
 const RESTORE_PRE: &[Step] = &[Step::ReadBackup, Step::Snapshot];
 const MUTATE: &[Step] = &[Step::WriteRegistry, Step::Refresh, Step::RecordApplied];
 const ROLLBACK: &[Step] = &[Step::RestoreRegistry, Step::RefreshRestored];
@@ -62,7 +67,10 @@ fn all_1920_initial_state_and_failure_combinations_preserve_knowledge() {
     for preflight in [APPLY_PRE, RESTORE_PRE] {
         let steps = [preflight, MUTATE, ROLLBACK].concat();
         for mask in 0..(1 << steps.len()) {
-            let failures: Vec<_> = steps.iter().copied().enumerate()
+            let failures: Vec<_> = steps
+                .iter()
+                .copied()
+                .enumerate()
                 .filter_map(|(index, step)| ((mask & (1 << index)) != 0).then_some(step))
                 .collect();
             let outcome = execute(preflight, &failures);

@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Deserialize)]
@@ -28,6 +28,48 @@ pub struct SchemeSummary {
     pub name: String,
     pub assigned_roles: usize,
     pub resource_only: bool,
+}
+
+pub fn scheme_assets(library: &Path, key: &OsStr) -> io::Result<BTreeMap<String, PathBuf>> {
+    let key_path = Path::new(key);
+    if !matches!(key_path.components().next(), Some(Component::Normal(_)))
+        || key_path.components().count() != 1
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "无效方案标识"));
+    }
+    let library = fs::canonicalize(library)?;
+    let scheme = fs::canonicalize(library.join(key))?;
+    if scheme.parent() != Some(library.as_path()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "方案路径越界"));
+    }
+    let bytes = fs::read(scheme.join("scheme.json"))?;
+    let manifest: Manifest = serde_json::from_slice(without_bom(&bytes))?;
+    manifest
+        .files
+        .into_iter()
+        .map(|(role, relative)| {
+            let relative = relative.trim().replace('\\', "/");
+            let path = Path::new(&relative);
+            if !path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+                || relative.contains(':')
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "方案资源路径越界",
+                ));
+            }
+            let absolute = fs::canonicalize(scheme.join(path))?;
+            if !absolute.starts_with(&scheme) || !absolute.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "方案资源路径越界",
+                ));
+            }
+            Ok((role, absolute))
+        })
+        .collect()
 }
 
 pub fn configured_library() -> io::Result<PathBuf> {
@@ -139,5 +181,23 @@ mod tests {
         let custom = profile.path().join("自定义");
         fs::write(&settings, json!({ "storage_root": custom }).to_string()).unwrap();
         assert_eq!(library_for_profile(profile.path()), custom.join("schemes"));
+    }
+
+    #[test]
+    fn assets_cannot_escape_their_scheme_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let scheme = root.path().join("scheme");
+        fs::create_dir(&scheme).unwrap();
+        let cursor = scheme.join("arrow.cur");
+        fs::write(&cursor, [0]).unwrap();
+        fs::write(root.path().join("outside.cur"), [0]).unwrap();
+        let manifest = scheme.join("scheme.json");
+        for path in ["../outside.cur", "..\\outside.cur", "C:outside.cur"] {
+            fs::write(&manifest, json!({ "files": { "Arrow": path } }).to_string()).unwrap();
+            assert!(scheme_assets(root.path(), "scheme".as_ref()).is_err());
+        }
+        fs::write(&manifest, json!({ "files": { "Arrow": "arrow.cur" } }).to_string()).unwrap();
+        let assets = scheme_assets(root.path(), "scheme".as_ref()).unwrap();
+        assert_eq!(assets["Arrow"], fs::canonicalize(cursor).unwrap());
     }
 }

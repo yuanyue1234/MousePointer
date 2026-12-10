@@ -3697,9 +3697,11 @@ name = "mousepointer"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "proptest",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "winreg 0.55.0",
 ]
