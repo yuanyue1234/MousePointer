@@ -5,12 +5,19 @@ use crate::importer::{
 use flate2::read::ZlibDecoder;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use tempfile::TempDir;
 use zip::ZipArchive;
+
+pub(crate) const PACKAGE_FOOTER: &[u8; 8] = b"MPRSTZIP";
+
+pub fn contains_embedded_package(source: &Path) -> io::Result<bool> {
+    let mut input = File::open(source)?;
+    Ok(embedded_range(&mut input)?.is_some())
+}
 
 pub fn unpack(source: &Path, cancel: &AtomicBool) -> io::Result<TempDir> {
     let stage = tempfile::tempdir()?;
@@ -19,6 +26,19 @@ pub fn unpack(source: &Path, cancel: &AtomicBool) -> io::Result<TempDir> {
         .extension()
         .and_then(|suffix| suffix.to_str())
         .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("exe") {
+        let mut input = File::open(source)?;
+        if let Some((offset, size)) = embedded_range(&mut input)? {
+            input.seek(SeekFrom::Start(offset))?;
+            let mut zip = Vec::new();
+            input.take(size).read_to_end(&mut zip)?;
+            if zip.len() as u64 != size {
+                return Err(invalid("内置方案包不完整"));
+            }
+            unpack_zip(Cursor::new(zip), stage.path(), &mut budget, cancel)?;
+            return Ok(stage);
+        }
+    }
     if crate::extra_archives::unpack_extra(source, stage.path(), &mut budget, cancel)? {
         return Ok(stage);
     }
@@ -27,8 +47,26 @@ pub fn unpack(source: &Path, cancel: &AtomicBool) -> io::Result<TempDir> {
     {
         return Ok(stage);
     }
-    unpack_zip(source, stage.path(), &mut budget, cancel)?;
+    unpack_zip(File::open(source)?, stage.path(), &mut budget, cancel)?;
     Ok(stage)
+}
+
+fn embedded_range(input: &mut File) -> io::Result<Option<(u64, u64)>> {
+    let end = input.metadata()?.len();
+    let Some(footer) = end.checked_sub(16) else {
+        return Ok(None);
+    };
+    input.seek(SeekFrom::Start(footer))?;
+    let mut bytes = [0; 16];
+    input.read_exact(&mut bytes)?;
+    if &bytes[8..] != PACKAGE_FOOTER {
+        return Ok(None);
+    }
+    let size = u64::from_le_bytes(bytes[..8].try_into().expect("fixed footer"));
+    if size == 0 || size > MAX_PACKAGE || size >= footer {
+        return Err(invalid("内置方案包长度无效"));
+    }
+    Ok(Some((footer - size, size)))
 }
 
 pub(crate) struct Budget {
@@ -104,12 +142,12 @@ pub(crate) fn member_path(name: &str) -> io::Result<PathBuf> {
 }
 
 fn unpack_zip(
-    source: &Path,
+    source: impl Read + Seek,
     root: &Path,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
-    let mut zip = ZipArchive::new(File::open(source)?).map_err(io::Error::other)?;
+    let mut zip = ZipArchive::new(source).map_err(io::Error::other)?;
     if zip.len() > MAX_FILES * 2 {
         return Err(invalid("压缩包包含过多条目"));
     }

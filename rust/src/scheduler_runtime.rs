@@ -14,14 +14,16 @@
 //!   `sequential_index`.
 
 use crate::switching::{self, RANDOM_SCHEME_VALUE, ScheduleItem, ScheduledScheme, SequentialStep};
+use crate::{
+    cursor_apply::{ApplyLockProvider, OsFileLock},
+    schedule_editor::SCHEDULE_LOCK_FILE_NAME,
+};
 use serde_json::{Map, Value};
 use std::{
     cell::Cell,
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -31,6 +33,9 @@ pub const DEFAULT_CACHE_CHECK_INTERVAL: Duration = Duration::from_millis(750);
 /// Default cooldown before retrying after a failed scheduled apply.
 pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Clock abstraction for monotonic intervals and local civil wall-clock time.
@@ -502,6 +507,16 @@ fn json_usize(value: Option<&Value>) -> Option<usize> {
 /// Returns `Ok(true)` if an entry was updated and written, or `Ok(false)` if `schedule.json` does
 /// not exist, is not a JSON array, or contains no `timer` object.
 pub fn persist_sequential_index(schedule_file: &Path, next_index: usize) -> io::Result<bool> {
+    persist_index(schedule_file, next_index, None)
+}
+
+fn persist_index(
+    schedule_file: &Path,
+    next_index: usize,
+    expected: Option<&ScheduleItem>,
+) -> io::Result<bool> {
+    let lock = schedule_file.with_file_name(SCHEDULE_LOCK_FILE_NAME);
+    let _guard = OsFileLock.acquire(&lock, Duration::from_secs(5))?;
     let bytes = match fs::read(schedule_file) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -514,6 +529,17 @@ pub fn persist_sequential_index(schedule_file: &Path, next_index: usize) -> io::
     };
     let mut updated = false;
     for item in items {
+        if item.get("mode").and_then(Value::as_str) == Some("timer")
+            && let Some(expected) = expected
+        {
+            let Some(mut current) = adapt_schedule_entry(item).map(|entry| entry.item) else {
+                return Ok(false);
+            };
+            current.sequential_index = expected.sequential_index;
+            if current != *expected {
+                return Ok(false);
+            }
+        }
         if let Some(obj) = item.as_object_mut()
             && obj.get("mode").and_then(Value::as_str) == Some("timer")
         {
@@ -532,55 +558,21 @@ pub fn persist_sequential_index(schedule_file: &Path, next_index: usize) -> io::
     Ok(true)
 }
 
-fn write_json_atomic(path: &Path, value: &Value) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let prefix = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("schedule");
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = jiff::Timestamp::now().as_nanosecond();
-    let temp_path = parent.join(format!(
-        ".{prefix}.{}.{}.{}.tmp",
-        std::process::id(),
-        seq,
-        nanos
-    ));
-
-    let mut payload = serde_json::to_vec_pretty(value)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    payload.push(b'\n');
-
-    let write_res: io::Result<()> = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)?;
-        file.write_all(&payload)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-    Ok(())
+#[cfg(test)]
+#[test]
+fn in_flight_timer_does_not_consume_the_replacement_rule() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("schedule.json");
+    let old = serde_json::json!({"mode": "timer", "scheme": "顺序", "interval_seconds": 2});
+    let new = serde_json::json!({"mode": "timer", "scheme": "顺序", "interval_seconds": 30});
+    let expected = adapt_schedule_entry(&old).unwrap().item;
+    let current = serde_json::to_vec(&[new]).unwrap();
+    fs::write(&file, &current).unwrap();
+    assert!(!persist_index(&file, 1, Some(&expected)).unwrap());
+    assert_eq!(fs::read(&file).unwrap(), current);
 }
+
+use crate::atomic_file::write_json as write_json_atomic;
 
 /// Compute the sort key for a scheme directory, matching `main.py::scheme_order_value`.
 pub fn scheme_order_value(scheme_dir: &Path) -> f64 {
@@ -1049,9 +1041,10 @@ impl SchedulerRuntime {
                 let mut persisted_sequential_index = None;
                 let mut persist_error = None;
                 if let Some(step) = plan.sequential_step {
-                    let has_timer = step.updated_items.iter().any(|item| item.mode == "timer");
-                    if has_timer {
-                        match persist_sequential_index(&self.paths.schedule_file, step.next_index) {
+                    if let Some(timer) = step.updated_items.iter().find(|item| item.mode == "timer")
+                    {
+                        match persist_index(&self.paths.schedule_file, step.next_index, Some(timer))
+                        {
                             Ok(true) => {
                                 persisted_sequential_index = Some(step.next_index);
                                 self.cache.invalidate();

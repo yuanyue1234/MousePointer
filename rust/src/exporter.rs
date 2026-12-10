@@ -95,6 +95,29 @@ pub fn export_zip(library: &Path, key: &str, destination: &Path) -> io::Result<(
     Ok(())
 }
 
+pub fn export_scheme_exe(
+    library: &Path,
+    key: &str,
+    launcher: &Path,
+    destination: &Path,
+) -> io::Result<()> {
+    let resources = tempfile::tempdir()?;
+    let zip = resources.path().join("scheme.zip");
+    export_zip(library, key, &zip)?;
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    io::copy(&mut fs::File::open(launcher)?, &mut staged)?;
+    let size = io::copy(&mut fs::File::open(zip)?, &mut staged)?;
+    staged.write_all(&size.to_le_bytes())?;
+    staged.write_all(crate::packages::PACKAGE_FOOTER)?;
+    staged.as_file().sync_all()?;
+    staged.persist(destination).map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn suffix(path: &str) -> String {
     Path::new(path)
         .extension()
@@ -213,5 +236,20 @@ mod tests {
         .unwrap();
         assert_eq!(result.snapshot.name, "测试");
         assert_eq!(result.snapshot.hotspots["Arrow"], (0.2, 0.5));
+
+        let launcher = working.path().join("stub.exe");
+        fs::write(&launcher, b"MZ fixture only").unwrap();
+        let embedded = working.path().join("theme.exe");
+        export_scheme_exe(&library, "sample", &launcher, &embedded).unwrap();
+        assert!(packages::contains_embedded_package(&embedded).unwrap());
+        let payload = packages::unpack(&embedded, &AtomicBool::new(false)).unwrap();
+        let reinstall = register_cursor_package(
+            payload.path(),
+            &working.path().join("registered"),
+            CURSOR_SCHEME_ORDER,
+        )
+        .unwrap();
+        assert!(reinstall.reused);
+        assert_eq!(reinstall.snapshot.key, result.snapshot.key);
     }
 }

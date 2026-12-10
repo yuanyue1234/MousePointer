@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_scheduler;
+mod desktop_settings;
 mod tray;
 
 use gpui_kit::{
@@ -18,12 +19,10 @@ use mousepointer::cursor_apply::{
     JsonSettingsStateStore, MAX_CURSOR_SIZE, MIN_CURSOR_SIZE, RestoreOptions, SetSizeOptions,
 };
 use mousepointer::editor::set_role;
-use mousepointer::exporter::export_zip;
+use mousepointer::exporter::{export_scheme_exe, export_zip};
 use mousepointer::import_workflow::import_path;
 use mousepointer::inf::CURSOR_SCHEME_ORDER;
-use mousepointer::library::{
-    SchemeSummary, close_to_tray, configured_library, read_library, scheme_assets,
-};
+use mousepointer::library::{SchemeSummary, close_to_tray, configured_library, read_library};
 use mousepointer::preview::load_preview;
 use mousepointer::scheme_store::{self, DeletedScheme};
 use mousepointer::windows::{
@@ -53,6 +52,7 @@ struct LibraryView {
     pending_preview: Option<Task<()>>,
     selected_role: Option<String>,
     preview_assets: BTreeMap<String, PathBuf>,
+    resource_pool: Vec<PathBuf>,
     status: Option<String>,
     applying: bool,
     pending_apply: Option<Task<()>>,
@@ -61,6 +61,7 @@ struct LibraryView {
     cancel_import: Option<Arc<AtomicBool>>,
     starts_at_login: bool,
     system_gate: Arc<Mutex<()>>,
+    settings: Entity<desktop_settings::SettingsView>,
 }
 
 enum SchemeEdit {
@@ -75,6 +76,23 @@ enum EditResult {
     Saved(String),
     Deleted(DeletedScheme),
     Restored(String),
+}
+
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Gif,
+    Zip,
+    Installer,
+}
+
+impl ExportKind {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Gif => "gif",
+            Self::Zip => "zip",
+            Self::Installer => "exe",
+        }
+    }
 }
 
 enum SystemEdit {
@@ -162,6 +180,7 @@ impl LibraryView {
             pending_preview: None,
             selected_role: None,
             preview_assets: BTreeMap::new(),
+            resource_pool: Vec::new(),
             status: uncertain.then(|| "Windows 指针状态待确认，可以恢复备份。".to_owned()),
             applying: false,
             pending_apply: None,
@@ -170,6 +189,7 @@ impl LibraryView {
             cancel_import: None,
             starts_at_login: starts_at_login().unwrap_or(false),
             system_gate,
+            settings: cx.new(|cx| desktop_settings::SettingsView::new(window, cx)),
         }
     }
 
@@ -181,6 +201,7 @@ impl LibraryView {
         self.pending_preview = None;
         self.selected_role = None;
         self.preview_assets.clear();
+        self.resource_pool.clear();
     }
 
     fn choose_import(&mut self, directory: bool, cx: &mut Context<Self>) {
@@ -228,7 +249,7 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn choose_export(&mut self, scheme: SchemeSummary, cx: &mut Context<Self>) {
+    fn choose_export(&mut self, scheme: SchemeSummary, kind: ExportKind, cx: &mut Context<Self>) {
         if self.applying {
             return;
         }
@@ -241,21 +262,52 @@ impl LibraryView {
         let suggested = scheme
             .name
             .replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
-        let request = cx.prompt_for_new_path(&directory, Some(&format!("{suggested}.zip")));
+        let extension = kind.extension();
+        let request = cx.prompt_for_new_path(&directory, Some(&format!("{suggested}.{extension}")));
         let executor = cx.background_executor().clone();
         self.applying = true;
         self.pending_apply = Some(cx.spawn(async move |view, cx| {
             let result = match request.await {
                 Ok(Ok(Some(path))) => executor
                     .spawn(async move {
-                        let output = path.with_extension("zip");
+                        let output = path.with_extension(extension);
                         if output != path && output.exists() {
                             return Err(io::Error::new(
                                 io::ErrorKind::AlreadyExists,
-                                "目标 ZIP 已存在",
+                                "目标文件已存在",
                             ));
                         }
-                        export_zip(&configured_library()?, &key, &output)?;
+                        let library = configured_library()?;
+                        if matches!(kind, ExportKind::Gif) {
+                            use mousepointer::preview_export::{
+                                export_preview_gif, resources_from_files,
+                            };
+                            let snapshot =
+                                scheme_store::load_scheme(&library, &key, CURSOR_SCHEME_ORDER)
+                                    .map_err(io::Error::other)?;
+                            let resources =
+                                resources_from_files(&snapshot.scheme_dir, &snapshot.files);
+                            let fonts = std::env::var_os("SystemRoot").map(PathBuf::from);
+                            let font = fonts.and_then(|root| {
+                                std::fs::read(root.join("Fonts/msyh.ttc"))
+                                    .or_else(|_| std::fs::read(root.join("Fonts/segoeui.ttf")))
+                                    .ok()
+                            });
+                            let parent = output.parent().unwrap_or(Path::new("."));
+                            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+                            export_preview_gif(
+                                staged.as_file_mut(),
+                                &snapshot.name,
+                                &resources,
+                                font.as_deref(),
+                            )?;
+                            staged.as_file().sync_all()?;
+                            staged.persist(&output).map_err(|error| error.error)?;
+                        } else if matches!(kind, ExportKind::Installer) {
+                            export_scheme_exe(&library, &key, &std::env::current_exe()?, &output)?;
+                        } else {
+                            export_zip(&library, &key, &output)?;
+                        }
                         Ok::<_, io::Error>(output)
                     })
                     .await
@@ -327,17 +379,38 @@ impl LibraryView {
         preferred: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.settings.update(cx, |settings, cx| {
+            settings.select_key(key.to_str().map(str::to_owned), cx);
+        });
         self.selected = Some(key.clone());
         self.preview = None;
         self.selected_role = None;
         self.preview_assets.clear();
-        let load = cx.background_spawn(async move { scheme_assets(&configured_library()?, &key) });
+        self.resource_pool.clear();
+        let load = cx.background_spawn(async move {
+            let key = key
+                .to_str()
+                .ok_or_else(|| io::Error::other("无效方案标识"))?;
+            scheme_store::load_scheme(&configured_library()?, key, CURSOR_SCHEME_ORDER)
+                .map_err(io::Error::other)
+        });
         self.pending_preview = Some(cx.spawn(async move |entity, cx| {
             let result = load.await;
             let next = entity.update(cx, |view, cx| {
                 match result {
-                    Ok(assets) => {
-                        view.preview_assets = assets;
+                    Ok(snapshot) => {
+                        view.preview_assets = snapshot
+                            .files
+                            .iter()
+                            .map(|(role, relative)| {
+                                (role.clone(), snapshot.scheme_dir.join(relative))
+                            })
+                            .collect();
+                        view.resource_pool = snapshot
+                            .extras
+                            .iter()
+                            .map(|relative| snapshot.scheme_dir.join(relative))
+                            .collect();
                         let role = preferred
                             .or_else(|| {
                                 CURSOR_SCHEME_ORDER
@@ -562,9 +635,11 @@ impl Render for LibraryView {
                         view.edit(SchemeEdit::Create(name), cx);
                     })),
             );
-        if let Some(scheme) = selected {
+        if let Some(scheme) = selected.clone() {
             let for_rename = scheme.clone();
             let for_export = scheme.clone();
+            let for_gif = scheme.clone();
+            let for_installer = scheme.clone();
             if let Some(role) = self.selected_role.clone() {
                 let for_replace = scheme.clone();
                 let for_remove = scheme.clone();
@@ -602,7 +677,23 @@ impl Render for LibraryView {
                         .label("导出 ZIP")
                         .disabled(self.applying || scheme.resource_only)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.choose_export(for_export.clone(), cx);
+                            view.choose_export(for_export.clone(), ExportKind::Zip, cx);
+                        })),
+                )
+                .child(
+                    Button::new("export-gif")
+                        .label("导出 GIF")
+                        .disabled(self.applying || scheme.resource_only)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.choose_export(for_gif.clone(), ExportKind::Gif, cx)
+                        })),
+                )
+                .child(
+                    Button::new("export-scheme-exe")
+                        .label("生成方案安装包")
+                        .disabled(self.applying || scheme.resource_only)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.choose_export(for_installer.clone(), ExportKind::Installer, cx);
                         })),
                 )
                 .child(
@@ -695,6 +786,14 @@ impl Render for LibraryView {
             )
             .child(editor)
             .child(
+                Button::new("online-library")
+                    .label("打开在线资源库")
+                    .on_click(|_, _, cx| {
+                        cx.open_url("https://yuanyue1234.github.io/MousePointer/resources/")
+                    }),
+            )
+            .child(self.settings.clone())
+            .child(
                 Checkbox::new("starts-at-login")
                     .label("登录 Windows 时后台启动")
                     .checked(self.starts_at_login)
@@ -756,6 +855,42 @@ impl Render for LibraryView {
                     }),
             )
             .children(self.preview.as_ref().map(preview_content))
+            .children(
+                selected
+                    .zip(self.selected_role.clone())
+                    .filter(|_| !self.resource_pool.is_empty())
+                    .map(|(scheme, role)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().text_lg().child("素材池"))
+                            .child(div().flex().flex_wrap().gap_2().children(
+                                self.resource_pool.iter().enumerate().map(|(index, path)| {
+                                    let scheme = scheme.clone();
+                                    let role = role.clone();
+                                    let path = path.clone();
+                                    let label =
+                                        path.file_name().unwrap_or_default().to_string_lossy();
+                                    let label: String = label.chars().take(12).collect();
+                                    Button::new(("pool", index))
+                                        .label(label)
+                                        .tooltip("用作当前鼠标角色")
+                                        .disabled(self.applying)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.edit(
+                                                SchemeEdit::SetRole(
+                                                    scheme.clone(),
+                                                    role.clone(),
+                                                    Some(path.clone()),
+                                                ),
+                                                cx,
+                                            );
+                                        }))
+                                }),
+                            ))
+                    }),
+            )
             .child(
                 div().flex().flex_wrap().gap_2().children(
                     CURSOR_SCHEME_ORDER
@@ -848,6 +983,30 @@ impl Render for PreviewView {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let action = args.next();
+    if action.is_none()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        match mousepointer::packages::contains_embedded_package(&exe) {
+            Ok(true) => {
+                if let Err(error) = install_embedded_scheme(&exe) {
+                    mousepointer::windows::show_scheme_install_result(&error, true);
+                }
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                mousepointer::windows::show_scheme_install_result(&error.to_string(), true);
+                return;
+            }
+        }
+    }
+    if action.as_deref() == Some(OsStr::new("--prepare-uninstall")) {
+        if let Err(error) = desktop_settings::prepare_uninstall() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if action.as_deref() == Some(OsStr::new("--preview-cursor")) {
         let preview = args
             .next()
@@ -933,6 +1092,32 @@ fn main() {
         })
         .detach();
     });
+}
+
+fn install_embedded_scheme(exe: &Path) -> Result<(), String> {
+    use mousepointer::{package_installer, packages, windows};
+    let payload =
+        packages::unpack(exe, &AtomicBool::new(false)).map_err(|error| error.to_string())?;
+    let manifest = package_installer::load_cursor_package(payload.path())
+        .map_err(|error| error.to_string())?;
+    let name = manifest
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("鼠标指针");
+    if !windows::confirm_scheme_install(&format!("安装并应用「{name}」？")) {
+        return Ok(());
+    }
+    let library = configured_library().map_err(|error| error.to_string())?;
+    let installed =
+        package_installer::register_cursor_package(payload.path(), &library, CURSOR_SCHEME_ORDER)
+            .map_err(|error| error.to_string())?;
+    apply_library_scheme(&library, &installed.snapshot.key, true)
+        .map_err(|error| format!("方案已保存，但 Windows 应用失败：{error}"))?;
+    windows::show_scheme_install_result(
+        &format!("已安装并应用「{}」", installed.snapshot.name),
+        false,
+    );
+    Ok(())
 }
 
 fn window_options(title: &'static str, show: bool) -> WindowOptions {

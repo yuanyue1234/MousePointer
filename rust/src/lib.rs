@@ -1,3 +1,4 @@
+mod atomic_file;
 pub mod cursor_apply;
 pub mod cursor_codec;
 #[cfg(feature = "preview")]
@@ -13,8 +14,13 @@ pub mod package_installer;
 pub mod packages;
 #[cfg(feature = "preview")]
 pub mod preview;
+#[cfg(feature = "preview")]
+pub mod preview_export;
+pub mod schedule_editor;
 pub mod scheduler_runtime;
 pub mod scheme_store;
+#[cfg(windows)]
+pub mod shell_associations;
 pub mod switching;
 #[cfg(windows)]
 pub mod windows;

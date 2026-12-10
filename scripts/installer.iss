@@ -13,7 +13,9 @@
 
 #define AppName "鼠标指针配置管理器"
 #define AppExeName "鼠标指针配置管理器.exe"
-#define SourceExeName "鼠标指针配置生成器_绿色程序.exe"
+#ifndef SourceExeName
+  #define SourceExeName "鼠标指针配置生成器_绿色程序.exe"
+#endif
 #define AppUrl "https://github.com/yuanyue1234/MousePointer"
 
 [Setup]
@@ -54,7 +56,7 @@ Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Files]
 Source: "{#SourceDir}\{#SourceExeName}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "{#SourceExeName}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "{#SourceExeName}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [InstallDelete]
 Type: files; Name: "{app}\卸载鼠标指针配置管理器.exe"

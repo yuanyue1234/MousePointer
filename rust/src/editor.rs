@@ -57,6 +57,14 @@ pub fn set_role(
         {
             return Ok(snapshot);
         }
+        let pool_item = fs::canonicalize(path).ok().and_then(|source| {
+            snapshot.extras.iter().position(|relative| {
+                fs::canonicalize(snapshot.scheme_dir.join(relative))
+                    .ok()
+                    .as_ref()
+                    == Some(&source)
+            })
+        });
         let replacement_dir = tempfile::Builder::new()
             .prefix("edit-")
             .tempdir_in(stage.path())?;
@@ -70,11 +78,18 @@ pub fn set_role(
                 .replace('\\', "/")
         };
         let cursor = if importer::is_cursor_resource_ext(&extension) {
-            staged_path(&format!("replacement{extension}"))
+            pool_item.map_or_else(
+                || staged_path(&format!("replacement{extension}")),
+                |index| snapshot.extras.remove(index),
+            )
         } else {
             let cursor = staged_path("replacement.cur");
             let original = staged_path(&format!("original{extension}"));
             fs::copy(path, stage.path().join(&original))?;
+            if let Some(index) = pool_item {
+                let removed = snapshot.extras.remove(index);
+                snapshot.source_files.remove(&removed);
+            }
             snapshot.source_files.insert(cursor.clone(), original);
             cursor
         };
@@ -157,5 +172,10 @@ mod tests {
             .collect();
         let expected = BTreeSet::from([fs::read(first).unwrap(), fs::read(second).unwrap()]);
         assert_eq!(stored, expected);
+        let existing = cleared.scheme_dir.join(&cleared.extras[0]);
+        let assigned =
+            set_role(&library, "test", cleared.revision, "Arrow", Some(&existing)).unwrap();
+        assert_eq!(assigned.files.len(), 1);
+        assert_eq!(assigned.extras.len(), 1);
     }
 }

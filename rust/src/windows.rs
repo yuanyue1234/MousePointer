@@ -57,6 +57,32 @@ fn wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+pub fn confirm_scheme_install(text: &str) -> bool {
+    let title = wide_null("安装鼠标指针方案");
+    let text = wide_null(text);
+    unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            0x0004 | 0x0020,
+        ) == 6
+    }
+}
+
+pub fn show_scheme_install_result(text: &str, error: bool) {
+    let title = wide_null("安装鼠标指针方案");
+    let text = wide_null(text);
+    unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            if error { 0x0010 } else { 0x0040 },
+        )
+    };
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ActiveCursorScheme {
     pub name: Option<String>,
@@ -146,6 +172,26 @@ pub fn set_start_at_login(enabled: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub fn remove_own_startup_entry() -> io::Result<()> {
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let Some(key) = optional(
+        user.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE | winreg::enums::KEY_QUERY_VALUE),
+    )?
+    else {
+        return Ok(());
+    };
+    let Some(command) = optional::<OsString>(key.get_value(STARTUP_NAME))? else {
+        return Ok(());
+    };
+    let mut expected = OsString::from("\"");
+    expected.push(env::current_exe()?);
+    expected.push("\" --background");
+    if command == expected {
+        optional(key.delete_value(STARTUP_NAME))?;
+    }
+    Ok(())
+}
+
 #[repr(C)]
 struct GuiThreadInfo {
     size: u32,
@@ -200,6 +246,7 @@ pub fn input_state() -> &'static str {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetKeyState(key: i32) -> i16;
+    fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, options: u32) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
     fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;

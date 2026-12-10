@@ -1097,29 +1097,7 @@ fn copy_content_addressed(
 }
 
 fn write_json_atomic(path: &Path, value: &Map<String, Value>) -> Result<(), SchemeError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("scheme.json");
-    let mut temp = Builder::new()
-        .prefix(&format!(".{file_name}."))
-        .suffix(".tmp")
-        .tempfile_in(parent)?;
-
-    let mut payload = serde_json::to_vec_pretty(value)
-        .map_err(|err| SchemeError::Manifest(format!("序列化方案清单失败：{err}")))?;
-    payload.push(b'\n');
-
-    temp.write_all(&payload)?;
-    temp.as_file().flush()?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|err| err.error)?;
+    crate::atomic_file::write_json(path, value)?;
     Ok(())
 }
 

@@ -2297,40 +2297,7 @@ fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let prefix = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
-    let temp_path = unique_temp_path(parent, prefix, ".tmp");
-
-    let mut payload = serde_json::to_vec_pretty(value)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    payload.push(b'\n');
-
-    let write_res: io::Result<()> = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)?;
-        file.write_all(&payload)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-    Ok(())
-}
+use crate::atomic_file::write_json as write_json_atomic;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
