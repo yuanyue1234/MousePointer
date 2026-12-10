@@ -1,11 +1,12 @@
 # Rust 迁移验收
 
-合并基线为 0f8f231。v2.7 的 Windows 应用、数据与交互是功能基准。旧稳定分支的 WinUI 工程留作历史参考，冲突文件采用 v2.7。发布前需要逐项核对旧修复分支的独有行为。
+合并基线为 0f8f231。v2.7 的 Windows 应用、数据与交互是功能基准。旧稳定分支的 WinUI 工程保存在 master 的合并提交里，迁移分支在 e509f86 移除了该原型。冲突文件采用 v2.7，发布前需逐项核对旧修复分支的独有行为。
 
 ## 性能和代码量
 
 - 使用相同机器、相同输入和 release 构建。分别记录冷启动、预览首帧、批量库读取、滚动、动画解析、系统应用和托盘驻留内存。
 - 解析基准测量已经读入内存的 CUR/ANI 元数据，结果计数必须相同。首轮优化后的 Windows 样本为 aero_arrow.cur、aero_busy.ani 和 aero_working.ani，每轮 5,000 次遍历，5 轮中位数为 Python 4890.63 ms、Rust 6.40 ms。该数据只覆盖解析。
+- 预览进程启动对照使用 aero_busy.ani，从进程启动计时到可见窗口句柄出现。首次七轮在并行构建期间运行，Python 源码与 Rust 调试构建的中位数分别为 6449.2 ms 和 5555.1 ms，约 1.16 倍。后续需要用空闲机器上的 Rust release 构建复测首帧。
 - 基线 Git 跟踪的 Python、PowerShell、C# 和 JavaScript 共 21,410 个物理行，含测试及已合入的 WinUI 原型。用相同口径加入 Rust 源码并将生产和测试另外列账。生成的锁文件、文档和资源单独统计。
 
 ```powershell
@@ -14,6 +15,13 @@ py scripts/compare_codec_performance.py --rust rust/target/release/examples/code
 ```
 
 ## 功能验收
+
+在 Windows 的 MSVC 开发环境中使用 Rust 1.100.1 和 CMake 构建桌面。
+
+```powershell
+cargo +1.100.1 build --locked --manifest-path rust/Cargo.toml --features desktop
+cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --features preview
+```
 
 | 功能 | 证据 |
 | --- | --- |

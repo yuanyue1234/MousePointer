@@ -51,6 +51,7 @@ pub enum InfEncoding {
     Utf16LeHeuristic,
     Utf16BeHeuristic,
     Utf8,
+    Gb18030,
     Cp1252,
     Latin1,
 }
@@ -137,7 +138,7 @@ const CP1252_HIGH_C1: [Option<char>; 32] = [
 ];
 
 /// Decode raw `.inf` bytes following the precedence in `cursor_core/inf.py`:
-/// UTF-16 BOM -> UTF-8 BOM -> NUL-heuristic UTF-16 -> UTF-8 -> CP1252 -> Latin-1.
+/// UTF-16 BOM -> UTF-8 BOM -> NUL-heuristic UTF-16 -> UTF-8 -> GB18030 -> CP1252 -> Latin-1.
 pub fn decode_inf_text(raw: &[u8]) -> DecodedInfText {
     if let Some(rest) = raw.strip_prefix(&[0xFF, 0xFE])
         && let Some(text) = decode_utf16_strict(rest, true)
@@ -184,6 +185,15 @@ pub fn decode_inf_text(raw: &[u8]) -> DecodedInfText {
         return DecodedInfText {
             text: text.to_owned(),
             encoding: InfEncoding::Utf8,
+        };
+    }
+
+    if let Some(text) =
+        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(raw)
+    {
+        return DecodedInfText {
+            text: text.into_owned(),
+            encoding: InfEncoding::Gb18030,
         };
     }
 
@@ -1518,17 +1528,32 @@ HKCU,"Control Panel\Cursors\Schemes","S",0x00020000,"Display Label","%10%\a.cur"
                 assert_eq!(parse_inf_sections(&decoded.text), parse_inf_sections(&text));
             }
 
-            // Verify CP1252 round-trip whenever all chars exist in CP1252.
+            // CP1252 is used only after both UTF-8 and GB18030 reject the bytes.
             if let Some(cp1252_bytes) = encode_cp1252(&text) {
-                let decoded = decode_inf_text(&cp1252_bytes);
-                assert_eq!(decoded.text, text);
+                assert_eq!(
+                    decode_cp1252_strict(&cp1252_bytes).as_deref(),
+                    Some(text.as_str())
+                );
+                if encoding_rs::GB18030
+                    .decode_without_bom_handling_and_without_replacement(&cp1252_bytes)
+                    .is_none()
+                {
+                    assert_eq!(decode_inf_text(&cp1252_bytes).text, text);
+                }
             }
         }
 
         // Strict CP1252 rejects 0x81 and falls back cleanly to Latin-1 without panicking.
-        let latin_fallback = decode_inf_text(&[b'A', 0x81, b'B']);
+        let latin_fallback = decode_inf_text(&[b'A', 0x81, b'!']);
         assert_eq!(latin_fallback.encoding, InfEncoding::Latin1);
-        assert_eq!(latin_fallback.text, "A\u{81}B");
+        assert_eq!(latin_fallback.text, "A\u{81}!");
+    }
+
+    #[test]
+    fn gb18030_can_read_legacy_chinese_filenames() {
+        let decoded = decode_inf_text(b"\xca\xf3\xb1\xea.cur");
+        assert_eq!(decoded.encoding, InfEncoding::Gb18030);
+        assert_eq!(decoded.text, "鼠标.cur");
     }
 
     #[test]

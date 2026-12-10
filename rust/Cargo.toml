@@ -4,22 +4,33 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-desktop = ["preview", "dep:gpui-kit", "dep:smallvec"]
+desktop = ["preview", "dep:async-channel", "dep:gpui-kit", "dep:raw-window-handle", "dep:smallvec", "dep:tray-icon"]
 preview = ["dep:image"]
 
 [dependencies]
+async-channel = { version = "2", optional = true }
+encoding_rs = "0.8"
+flate2 = "1"
+jiff = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25.10", default-features = false, features = ["ico", "png", "gif"], optional = true }
+sha2 = "0.11"
+sevenz-rust2 = { version = "=0.27.0", default-features = false }
+tempfile = "3"
+unrar = "=0.5.8"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"], optional = true }
 smallvec = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 gpui-kit = { version = "=0.13.0", optional = true, default-features = false, features = ["gpui-pre", "component", "assets"] }
+raw-window-handle = { version = "0.6", optional = true }
+tray-icon = { version = "=0.28.0", optional = true, default-features = false }
 winreg = "0.55"
 
 [dev-dependencies]
 proptest = "1"
-tempfile = "3"
+sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["aes256", "compress", "util"] }
 
 [[bin]]
 name = "mousepointer"

@@ -10,6 +10,8 @@ use std::{
 struct Settings {
     #[serde(default)]
     storage_root: Option<PathBuf>,
+    #[serde(default)]
+    close_to_tray: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -20,14 +22,20 @@ struct Manifest {
     files: BTreeMap<String, String>,
     #[serde(default)]
     resource_only: bool,
+    #[serde(default)]
+    cursor_size_pixels: Option<u32>,
+    #[serde(default)]
+    revision: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemeSummary {
     pub key: OsString,
     pub name: String,
     pub assigned_roles: usize,
     pub resource_only: bool,
+    pub cursor_size_pixels: Option<u32>,
+    pub revision: u64,
 }
 
 pub fn scheme_assets(library: &Path, key: &OsStr) -> io::Result<BTreeMap<String, PathBuf>> {
@@ -73,22 +81,35 @@ pub fn scheme_assets(library: &Path, key: &OsStr) -> io::Result<BTreeMap<String,
 }
 
 pub fn configured_library() -> io::Result<PathBuf> {
+    Ok(library_for_profile(&profile()?))
+}
+
+pub fn close_to_tray() -> bool {
+    profile()
+        .ok()
+        .and_then(|profile| read_settings(&profile))
+        .and_then(|settings| settings.close_to_tray)
+        .is_none_or(|value| value == "1")
+}
+
+fn profile() -> io::Result<PathBuf> {
     let profile = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户配置目录"))?;
-    let profile = PathBuf::from(profile).join("MouseCursorThemeBuilder");
-    Ok(library_for_profile(&profile))
+    Ok(PathBuf::from(profile).join("MouseCursorThemeBuilder"))
 }
 
 fn library_for_profile(profile: &Path) -> PathBuf {
-    let settings = fs::read(profile.join("settings.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Settings>(without_bom(&bytes)).ok());
-    settings
+    read_settings(profile)
         .and_then(|settings| settings.storage_root)
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| profile.join("mouse_files"))
         .join("schemes")
+}
+
+fn read_settings(profile: &Path) -> Option<Settings> {
+    let bytes = fs::read(profile.join("settings.json")).ok()?;
+    serde_json::from_slice(without_bom(&bytes)).ok()
 }
 
 pub fn read_library(library: &Path) -> io::Result<Vec<SchemeSummary>> {
@@ -120,6 +141,8 @@ pub fn read_library(library: &Path) -> io::Result<Vec<SchemeSummary>> {
             key,
             assigned_roles: manifest.files.len(),
             resource_only: manifest.resource_only || manifest.files.is_empty(),
+            cursor_size_pixels: manifest.cursor_size_pixels,
+            revision: manifest.revision,
         });
     }
     schemes.sort_by(|left, right| left.key.cmp(&right.key));
@@ -166,6 +189,8 @@ mod tests {
                 name: display_name,
                 assigned_roles: roles,
                 resource_only: resource_only || roles == 0,
+                cursor_size_pixels: None,
+                revision: 0,
             }]);
         }
     }
@@ -196,7 +221,11 @@ mod tests {
             fs::write(&manifest, json!({ "files": { "Arrow": path } }).to_string()).unwrap();
             assert!(scheme_assets(root.path(), "scheme".as_ref()).is_err());
         }
-        fs::write(&manifest, json!({ "files": { "Arrow": "arrow.cur" } }).to_string()).unwrap();
+        fs::write(
+            &manifest,
+            json!({ "files": { "Arrow": "arrow.cur" } }).to_string(),
+        )
+        .unwrap();
         let assets = scheme_assets(root.path(), "scheme".as_ref()).unwrap();
         assert_eq!(assets["Arrow"], fs::canonicalize(cursor).unwrap());
     }

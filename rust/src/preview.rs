@@ -12,6 +12,19 @@ const MAX_CURSOR_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn load_preview(path: &Path) -> io::Result<Vec<Frame>> {
+    decode_preview(&read_cursor(path)?)
+}
+
+pub fn validate_cursor_file(path: &Path) -> io::Result<()> {
+    let bytes = read_cursor(path)?;
+    if is_ani_data(&bytes) {
+        parse_ani(&bytes).map(drop).map_err(invalid_cursor)
+    } else {
+        parse_cur_entries(&bytes).map(drop).map_err(invalid_cursor)
+    }
+}
+
+fn read_cursor(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_CURSOR_BYTES + 1)
@@ -22,7 +35,7 @@ pub fn load_preview(path: &Path) -> io::Result<Vec<Frame>> {
             "指针预览文件过大",
         ));
     }
-    decode_preview(&bytes)
+    Ok(bytes)
 }
 
 pub fn decode_preview(bytes: &[u8]) -> io::Result<Vec<Frame>> {
@@ -118,14 +131,14 @@ fn invalid_cursor(error: CursorFormatError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::codecs::ico::IcoEncoder;
+    use image::{ImageEncoder, codecs::ico::IcoEncoder};
 
     #[test]
     fn cursor_with_png_payload_preserves_rgba_pixels() {
         let pixels = [255, 30, 20, 127, 0, 128, 255, 255];
         let mut cursor = Vec::new();
         IcoEncoder::new(&mut cursor)
-            .encode(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
             .unwrap();
         cursor[2] = 2;
         cursor[10..14].fill(0);
