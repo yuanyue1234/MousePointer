@@ -16,3 +16,5 @@ PyQt-Fluent-Widgets-master/
 PyQt-Fluent-Widgets-master.zip
 release-assets/
 runtime-bundles/
+/memory/
+/rust/target/
