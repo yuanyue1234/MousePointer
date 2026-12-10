@@ -1,6 +1,8 @@
 param(
     [ValidateSet("OneFile", "OneDir", "Both")]
-    [string]$PackageMode = "Both"
+    [string]$PackageMode = "Both",
+    [ValidatePattern('^(v[0-9]+\.[0-9]+\.[0-9]+)?$')]
+    [string]$ReleaseSubdirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,7 +24,11 @@ $fastFolderName = $exeName + (Join-Chars @(0x005F, 0x5FEB, 0x901F, 0x542F, 0x52A
 $fastZipFile = "$fastFolderName.zip"
 $distDir = Join-Path $root "dist"
 $releaseDir = Join-Path $root "release-assets"
+if ($ReleaseSubdirectory) {
+    $releaseDir = Join-Path $releaseDir $ReleaseSubdirectory
+}
 $sumFile = Join-Path $releaseDir "SHA256SUMS.txt"
+$localSumFile = Join-Path $releaseDir "SHA256SUMS.local.txt"
 $payloadRoot = Join-Path $root "build\package_payload"
 $payloadAssets = Join-Path $payloadRoot "assets"
 $runtimeBundles = Join-Path $root "runtime-bundles"
@@ -41,10 +47,12 @@ function Remove-InWorkspace {
     param([string]$Path)
     $fullRoot = [System.IO.Path]::GetFullPath($root).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
     $fullPath = [System.IO.Path]::GetFullPath($Path)
-    if (-not $fullPath.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $fullPath.StartsWith($fullRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to remove outside workspace: $fullPath"
     }
-    Remove-Item -LiteralPath $fullPath -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fullPath) {
+        Remove-Item -LiteralPath $fullPath -Recurse -Force
+    }
 }
 
 function New-PackagePayload {
@@ -64,6 +72,25 @@ function New-PackagePayload {
     if (-not $roleIconFiles -or $roleIconFiles.Count -eq 0) {
         throw "No role icon PNG files found for package payload."
     }
+
+    $packageCore = Join-Path $payloadAssets "package_core\cursor_core"
+    New-Item -ItemType Directory -Force -Path $packageCore | Out-Null
+    $coreFiles = @(
+        "__init__.py",
+        "cursors.py",
+        "exporter.py",
+        "package_installer.py",
+        "schemes.py",
+        "storage.py",
+        "windows.py"
+    )
+    foreach ($file in $coreFiles) {
+        $source = Join-Path $root "cursor_core\$file"
+        if (-not (Test-Path -LiteralPath $source)) {
+            throw "Missing theme installer core source: $source"
+        }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $packageCore $file) -Force
+    }
 }
 
 function Clear-ManagedReleaseOutputs {
@@ -74,6 +101,7 @@ function Clear-ManagedReleaseOutputs {
     Remove-InWorkspace (Join-Path $releaseDir $fastFolderName)
     Remove-InWorkspace (Join-Path $releaseDir $fastZipFile)
     Remove-InWorkspace $sumFile
+    Remove-InWorkspace $localSumFile
     Remove-InWorkspace (Join-Path $distDir "_build")
     Remove-InWorkspace (Join-Path $distDir "错误记录.txt")
     Remove-InWorkspace (Join-Path $releaseDir "_build")
@@ -115,7 +143,8 @@ function Invoke-PyInstaller {
     }
 }
 
-Get-Process -Name $exeName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# Do not terminate an installed manager (or lose an unsaved editor) just because
+# its process name matches the build. Locked outputs should fail visibly.
 New-Item -ItemType Directory -Force -Path $distDir, $releaseDir | Out-Null
 Clear-ManagedReleaseOutputs
 New-PackagePayload
@@ -143,6 +172,7 @@ if ($PackageMode -in @("OneFile", "Both")) {
         Kind = "onefile"
         Path = $releaseExe
         ReleaseName = $exeFile
+        PublicName = "MousePointer_Portable.exe"
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseExe).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
@@ -167,6 +197,7 @@ if ($PackageMode -in @("OneDir", "Both")) {
         Kind = "onedir-zip"
         Path = $releaseFastZip
         ReleaseName = $fastZipFile
+        PublicName = $null
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseFastZip).Length / 1MB, 2)
         SHA256 = $hash.Hash
     }
@@ -190,15 +221,20 @@ if ($PackageMode -in @("OneDir", "Both")) {
         Kind = "installer"
         Path = $releaseInstaller
         ReleaseName = $installerFile
+        PublicName = "MousePointer_Installer.exe"
         SizeMB = [math]::Round((Get-Item -LiteralPath $releaseInstaller).Length / 1MB, 2)
         SHA256 = $installerHash.Hash
     }
 }
 
-$sumLines = $results | ForEach-Object {
-    $name = $_.ReleaseName
+$sumLines = $results | Where-Object { $_.PublicName } | ForEach-Object {
+    $name = $_.PublicName
     "{0}  {1}" -f $_.SHA256, $name
 }
 [System.IO.File]::WriteAllLines($sumFile, [string[]]$sumLines, [System.Text.UTF8Encoding]::new($false))
+$localSumLines = $results | ForEach-Object {
+    "{0}  {1}" -f $_.SHA256, $_.ReleaseName
+}
+[System.IO.File]::WriteAllLines($localSumFile, [string[]]$localSumLines, [System.Text.UTF8Encoding]::new($false))
 
 $results | Format-Table -AutoSize

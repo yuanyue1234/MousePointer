@@ -674,3 +674,394 @@
 
 - Desktop uninstall shortcut and release commit: `37a02fe` (`feat: add desktop uninstall shortcut`).
 - GitHub Actions release run: `34623809873` (`success`).
+
+## 2026-09-12 - v2.7 Read-Only Audit And Execution Plan
+
+### Completed
+
+- Followed the owner's planning-only request: investigated the current code and actual resource metadata without implementing application changes.
+- Created `docs/plans/v2.7-execution-plan.md`: product decisions, UI behavior, data compatibility, incremental storage, worker/state contracts, native cursor metadata, package installation, T0-T9 tasks and an AI handoff prompt.
+- Created `docs/plans/v2.7-audit-evidence.md`: seven reported issues, 25 additional findings, evidence levels, code anchors and primary documentation links.
+- Created `docs/plans/v2.7-acceptance-checklist.md`: 108 numbered cases, real Windows acceptance, failure recovery, offline package export and measured performance gates.
+- Marked the older bug-fix and architecture plans as historical and linked the new entry. Updated project memory to distinguish current behavior from pending 2.7 design.
+
+### Read-Only Evidence
+
+- The actual configured library contained 12 schemes, 256 files and about 67.05 MiB: 62 CUR and 181 ANI files. All 12 manifests were readable; no missing mapped resource was found.
+- Structured ANI inspection counted 2,172 embedded CUR frames, 145 sequence chunks and 97 rate chunks. Four persisted hotspot overrides differed from their first native frame entries.
+- The public v2.6 SHA manifest uses local Chinese filenames while the Release uses English filenames, and lists a ZIP that was not uploaded. This is documented for the release task, not changed in this turn.
+
+### Validation
+
+- Final read-only checks passed: Markdown fences and relative file/line links across all seven documentation files, 108 unique acceptance IDs, the complete T0-T9 sequence, and `git diff --check`. Only the repository's expected LF/CRLF conversion warnings were emitted. These checks validate documentation, not application behavior.
+- No application tests or performance benchmarks were rerun in this planning turn. Historical 44-test results remain historical; all 2.7 implementation and acceptance items are pending.
+- Application source, installer code, registry, Windows cursors and user schemes were left unchanged. The user's untracked `部分修改提示词整合.txt` was left untouched.
+
+### Pending
+
+- T0-T9 implementation, focused regressions, performance measurements and Win10/Win11 real-machine acceptance.
+- 2.7 candidate build and any explicitly authorized publication. The released application version remains 2.6.0.
+
+### Git
+
+- Audit baseline: `c79f76ecd8bd4d928162f649782e7460bf0402fa` (`docs: record v2.6 release publication`).
+- This turn prepares documentation-only working-tree changes. No new application commit, tag or Release was created.
+
+## 2026-09-12 - v2.7 T0 Baseline And T1 Replacement Safety
+
+### Completed
+
+- Created branch `codex/v2.7-editor-stability` and committed the approved plan separately.
+- Added `cursor_core/editor_state.py` with pure replacement, unassignment, resource equality and pool de-duplication operations.
+- Routed file-picker and row/pool drop replacements through one `SchemePage.applyFileToRole` path. Displaced resources return to the pool and target-role hotspot overrides are cleared when the material changes.
+- Added replacement-time byte validation for images, CUR and ANI. CUR/ANI are detected by signature to preserve a real ANI resource with a `.cur` name; actual full-file RIFF-size variants are accepted.
+- Added a true temporary-library save test proving B is persisted as the role, A is persisted under extras, stale hotspot data is removed and the external incoming file is unchanged.
+- Added `docs/validation/v2.7-baseline.md` with environment, commands, evidence and unexecuted gates.
+
+### Validation
+
+- Baseline compileall passed.
+- Baseline `tests.test_cursor_metadata`: 44 passed in 4.144s.
+- T1 combined `tests.test_editor_state tests.test_cursor_metadata`: 53 passed in 7.611s.
+- Read-only compatibility scan: 244 configured-library cursor/image resources checked, 0 rejected. No user resource was modified.
+- `git diff --check` passed before the stage commit, aside from expected line-ending notices.
+
+### Pending
+
+- T2 incremental scheme store and strict manifest lifecycle.
+- T3 snapshot/save queue and cross-page library changes.
+- T4-T9 native hotspot/preview, performance, layout, applied snapshots, package registration and release acceptance.
+- Q01-Q08 final packaged GUI walkthrough; automated coverage exists but is not a substitute for mouse interaction acceptance.
+
+### Git
+
+- Plan commit: `be6de1c` (`docs: plan v2.7 editor stability work`).
+- T1 code commit: `85925f8` (`fix: preserve displaced cursors across replacement paths`).
+
+## 2026-09-13 - v2.7 T2 Revisioned Scheme Storage
+
+### Completed
+
+- Added `cursor_core/schemes.py` as the strict persistence boundary for scheme snapshots, manifest validation, safe scheme paths, cross-process locking and optimistic revision conflicts.
+- Replaced shared temporary JSON names with unique same-directory files, flush/fsync and atomic `os.replace`; malformed manifests are now surfaced instead of silently treated as empty dictionaries.
+- Changed scheme commits to copy assets, extras and original sources by content hash, then replace the manifest last. Unknown top-level fields and their insertion order survive a save.
+- Persisted new empty schemes immediately, retained image source associations for later size regeneration, and routed ordinary saves and imports through the revisioned core API.
+- Kept the existing APPDATA root and manifest fields compatible. All 12 actual schemes load strictly without migration; their missing revision fields are interpreted as revision 0.
+
+### Validation
+
+- Full compileall passed for application, core, UI pages and tests.
+- Full unittest discovery passed: 61 tests in approximately 5.5 seconds.
+- Added coverage for content-addressed storage, empty schemes, unknown-field preservation, source associations, malformed JSON refusal, stale revision conflicts and path traversal.
+- Read-only real-library check: 12 schemes loaded, 0 errors, revisions `[0]`. No user resource was modified.
+
+### Pending
+
+- T3 immutable editor save snapshots, debounced serial worker and cross-page scheme-change events.
+- T4-T9 native hotspot/preview, performance, layout, installed snapshots, theme package registration and release acceptance.
+
+### Git
+
+- T2 code commit: `82ca31a` (`refactor: add revisioned scheme storage`).
+
+## 2026-09-13 - v2.7 T3 Editor Save Controller Foundation
+
+### Completed
+
+- Added immutable `EditorSaveRequest`/`EditorSaveResult` values and moved conversion, source checks, extras staging and revisioned commits into `cursor_core.editor_save`.
+- Added `ui_pages.editor_controller.py`: 200ms debounce, 1s maximum pending delay, one non-daemon writer, per-scheme latest snapshots, protected action snapshots, independent task ids, revision advancement and retained failed drafts.
+- Removed the obsolete synchronous save/distribution implementation from `SchemePage`. Rapid editor actions now return before conversion and disk copying begin.
+- Bound apply, ZIP export and installer export to their click-time committed snapshot. A save failure prevents the requested system or export action.
+- Added one shared Qt scheme-library event source. Resource refreshes are coalesced and preserve scroll; hidden resource/switch pages become dirty; scheme Arrow icons refresh independently.
+- Prevented delete and storage-root changes while related writes or failed drafts are unresolved. Real exit waits for saves, offers retry/cancel after five seconds, and requires explicit discard after a save failure; tray exit now follows this path.
+- Removed the old `QApplication.processEvents()` calls from candidate-pool mutations.
+
+### Validation
+
+- Full compileall passed.
+- Full unittest discovery passed: 70 tests in about 7.3 seconds.
+- Controlled concurrency tests use events to prove same-scheme merge, cross-scheme preservation, revision chaining, retained failure drafts and protected action ordering.
+- Temporary-library timing: image replacement returned in 6.97ms; debounced save completed in 0.606s at revision 2.
+- Offscreen full-window smoke: construction 0.533s, no pending save, no assembly/signal error.
+
+### Pending
+
+- Complete T3 with undo/redo, external library watching/storage-generation invalidation, structured granular `SchemeChange`, local card mutation and remaining Q17-Q24 manual GUI cases.
+- T4-T9 native CUR/ANI hotspot and rendering, bounded preview work, layout redesign, installed snapshots, theme EXE registration, packaging and release acceptance.
+
+### Git
+
+- T3 foundation commit: `9272168` (`refactor: isolate editor snapshots and publish library changes`).
+
+## 2026-09-13 - v2.7 T4 Native Hotspot, ANI And Win32 Rendering
+
+### Completed
+
+- Added strict CUR directory parsing, native hotspot ratios and all-resolution hotspot rewriting in `cursor_core.cursor_codec`.
+- Added RIFF/ACON chunk traversal limited to `LIST/fram`, strict `anih`/frame/step/seq/rate validation, unknown-chunk preservation and all-frame CUR hotspot rewriting.
+- Kept ICO-frame ANI import/application compatible while disabling unsupported hotspot editing with a clear message.
+- Routed `main.py` compatibility helpers and editor saving through the codec. ANI playback now honors `seq`, `rate` and `jifRate` on a monotonic clock and no longer truncates to 36 frames or assumes 90ms.
+- Replaced the unsafe inline Win32 renderer with a core renderer that declares pointer-width ctypes signatures, validates GDI calls, deselects bitmaps before reading and releases all handles. Dual black/white rendering reconstructs a transparent RGBA cursor without deleting pixels by corner color.
+- Live preview positioning now uses the effective native/override hotspot and permits correct edge clipping. The hotspot dialog has X/Y controls and restore-native behavior.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 78 tests in about 10.2 seconds.
+- Actual library read-only scan: 182 ANI-signature files parsed, 0 errors, 2,173 frames. In-memory hotspot rewrite plus reread succeeded for every frame entry without changing file length or touching source files.
+- Actual resource compatibility remained 244 accepted, 0 rejected.
+- New Win32 renderer read all 174 mapped cursor files from 12 schemes: 0 failures and 0 blank alpha results. The system default Arrow also rendered with a transparent non-full alpha bounding box.
+- Offscreen hotspot-dialog visual check found no control overlap at 560x620; the offscreen environment lacked Chinese glyphs, so typography still needs packaged GUI review.
+
+### Pending
+
+- Real Windows apply/readback and click-point checks for CUR/ANI hotspot behavior on Win10 and Win11.
+- T5 bounded background preview/cache and measured performance; T6 layout; T7-T9 installed snapshots, theme registration, packaging and release.
+
+### Git
+
+- T4 code commit: `79d9807` (`fix: honor native cursor hotspots and ANI timing`).
+
+## 2026-09-13 - v2.7 T5 Bounded Preview Foundation
+
+### Completed
+
+- Added one shared `PreviewController` with exactly two workers, duplicate in-flight request coalescing, 64MiB estimated LRU eviction and clean shutdown.
+- Worker tasks return Pillow images/data; all QPixmap creation and widget mutation stays on the GUI thread and is guarded by page generation.
+- Moved large static/ANI preview, recent-scheme icons and resource-library previews off the GUI thread.
+- Replaced each resource card's 15-20 preview widgets with one asynchronously composed sheet. Cards still show up to 20 resources and reserve at least two rows.
+
+### Validation
+
+- Full suite passed 80 tests. Controlled tasks proved worker concurrency never exceeded two and duplicate in-flight/cached requests decoded once.
+- Actual-library role switching: P50 17.5ms, P95 22.3ms, max 24.3ms.
+- Resource decode heartbeat: P95 23.8ms, max 36.6ms; before composite sheets max was 144.4ms.
+- Main-page startup heartbeat after asynchronous recent icons: P95 18.3ms, max 30.8ms; window construction 593.9ms.
+- Visual screenshot confirmed three resource-card columns, two visible rows and complete 15-17 cursor sheets per card.
+
+### Pending
+
+- Resource-page synchronous card/model construction is still about 477ms on the actual 12-scheme library; use reusable card models or visible-range construction rather than decoding changes.
+- T6 responsive editor layout and click-selected preview; remaining T5 long-run memory/GDI packaged checks.
+
+### Git
+
+- T5 foundation commit: `f95ca31` (`perf: bound and cache cursor preview work`).
+
+## 2026-09-13 - v2.7 T6 Stable Selection And Expandable Layout
+
+### Completed
+
+- Removed the hover-to-preview connection and hover wobble. A role is now pinned only by an explicit click or keyboard activation, so crossing the second role column cannot steal the live preview.
+- Reworked each role row around a persistent selected state plus separate 32px file, hotspot and move-to-pool tools. Hotspot/remove tools are disabled when the role has no assigned resource and all tools expose accessible names.
+- Added arrow-key role navigation with focus and scroll tracking. Replacing or unassigning a non-selected role no longer changes the pinned preview.
+- Added a vertical splitter between role rows and the replacement pool, an expand/restore tool, compact-height limits, and persisted normal/expanded state. The pool title now contains only its label and resource count, not the scheme name.
+- Added an editor/preview segmented view below 820 DIP without reparenting or rebuilding either page. Returning to wide mode restores two visible panes and retains the selected role.
+- Moved apply/restore, save status, progress and cancellation into a fixed page footer. The import drop prompt hides once a scheme has assigned roles, leaving more vertical room for editing.
+
+### Validation
+
+- Full compileall passed for application, core, UI pages and tests.
+- Full unittest discovery passed: 83 tests in about 15.0 seconds.
+- Added regression coverage for hover isolation, explicit selection, compact editor/preview transitions, wide-layout restoration, selected-role retention, replacement expansion and count-only titles.
+- Offscreen screenshots checked 1280x800 wide, 800x600 compact preview and 800x600 compact editor states. Wide view shows two role columns and two replacement rows; compact views keep the footer reachable and use independent scrolling.
+- Qt stress smoke repeatedly switched 1200x800 -> 800x600 -> 1200x800. Both wide splitter panes remained nonzero and the selected `Help` role survived.
+
+### Pending
+
+- Packaged Windows checks for Chinese typography, 125/150/200% DPI, keyboard focus visibility and a 20-pass physical pointer traversal.
+- T7 independent applied snapshots, trash restore and rename consistency; T8 scheme-installer registration; T9 packaged release acceptance.
+- T3 undo/redo and external watcher work, plus remaining T5 resource-card model construction and long-run memory checks.
+
+### Git
+
+- T6 code commit: `f6766e2` (`feat: pin selected cursor preview and expand replacement pool`).
+
+## 2026-09-14 - v2.7 T7 Immutable Applied Cursors And Recoverable Library Operations
+
+### Completed
+
+- Added a per-user cross-process cursor-application lock and content-addressed immutable cursor copies under `%APPDATA%\MouseCursorThemeBuilder\applied_cursors\files`.
+- Registry writes now cover all cursor roles. Missing roles use Windows defaults instead of inheriting the previous scheme, and the persisted `current_applied.json` records the complete effective mapping only after refresh succeeds.
+- Backups now include `CursorBaseSize` and protected copies of existing external cursor files. Manual apply replaces the restore point; automatic apply preserves it, creating one only when none exists.
+- Apply and restore failures attempt an exact registry rollback, including deleting values that did not previously exist. A second rollback failure sets `cursor_state_uncertain=true` without confirming the new current scheme.
+- Automatic, timer, input and week application use the shared application service and no longer force the editor to load the applied scheme.
+- Added core display-name rename with a stable storage key and revision check. Scheme picker, resource cards, switch controls and week controls show the display name while persisting the key.
+- Unified Scheme and Resource page deletion through a same-volume `scheme_trash` operation with an eight-second Undo action. Restore refuses key conflicts and library events refresh both pages.
+- Automatic switching now excludes resource-only/malformed entries and ignores deleted stale references instead of logging repeated apply failures.
+
+### Validation
+
+- Full compileall passed; full unittest discovery passed 93 tests in about 23.3 seconds.
+- Transaction tests cover immutable staging, all-role writes, default fallback, protected backups, successful applied-state publication, successful rollback, failed rollback uncertainty, stable-key rename and delete/restore conflicts.
+- Read-only actual-library staging copied all 174 mapped files from 11 applicable schemes into a temporary immutable store; every source/copy SHA-256 matched.
+- Two independent Python processes contended on the real Windows `msvcrt` file lock. The second waited 1.056 seconds while the first held the lock, proving cross-process serialization.
+
+### Pending
+
+- W01-W08 real registry/apply/delete/reload/restore checks on Win10 and Win11. Automated registry fakes verify transaction ordering but do not replace these checks.
+- T8 package EXE library registration and payload equivalence; T9 packaged release acceptance.
+- Trash history UI beyond the immediate Undo window, and T3 external filesystem watching remain follow-ups.
+
+### Git
+
+- T7 code commit: `20e05e2` (`fix: keep applied cursors independent of editable schemes`).
+
+## 2026-09-14 - v2.7 T8 Versioned Scheme Packages And Library Registration
+
+### Completed
+
+- Added a versioned `mousepointer-package.json` contract shared by ZIP and EXE exports. It records stable package identity, SHA-256 fingerprints, role files, extras, source associations, hotspot ratios and cursor size.
+- Added a stdlib-only package installer core that validates paths and fingerprints, honors the configured storage root, registers a content-addressed scheme before applying it, and uses the T7 Windows application transaction instead of a second registry implementation.
+- Made package registration idempotent and cross-process serialized. An intact package is reused; a stale package id attached to locally changed resources is rejected as a duplicate match and installed under a unique key.
+- Added partial-success handling: when Windows application fails, the scheme remains in the library and the installer reports that exact state. Generated installers provide hidden `--register-only --quiet` switches for non-destructive release verification.
+- Added an authenticated localhost `library_changed` command. A running GUI refreshes selectors/resources without loading another scheme into the editor.
+- Bundled the installer-core Python sources in the portable manager payload so a packaged, offline manager can continue generating standalone scheme EXEs.
+- Added an explicit old-library import tool for `%APPDATA%\MouseCursorThemes`; it scans only on demand, reports counts before import and skips schemes whose resource-content fingerprint already exists.
+- Hardened first-use scheme lock initialization after concurrent package tests exposed a zero-byte lock creation race.
+
+### Validation
+
+- Full compileall passed; full unittest discovery passed 103 tests in about 23 seconds.
+- Tests cover payload round-trip parity, content mutation, corrupt/missing fingerprints, configured storage roots, apply-failure retention, concurrent registration, ZIP round-trip, GUI refresh isolation and old-library content de-duplication.
+- Built a real one-file scheme installer with PyInstaller 6.19.0: 9,714,874 bytes, SHA-256 `182AB16D7286CCFF7567F8EF51A996F5875AE6E49CDF08A47E4B0A205804DC75`.
+- Ran that EXE in a clean isolated `APPDATA` without the manager present using `--register-only --quiet`. First run exited 0 and created `t8-smoke`; the second run exited 0, reused the same key and left exactly one scheme. The persisted manifest retained its hotspot, 48px size and content-addressed cursor.
+
+### Pending
+
+- T9 full manager/installer candidate build, cold/warm startup measurement, long-running resource/GDI checks, DPI/window/tray/shortcut/uninstall walkthrough and real registry apply/restore acceptance.
+- Win10 x64 coverage remains external to this Windows 11 host. Real cursor application for the final candidate is intentionally deferred until the protected restore walkthrough is ready.
+- T3 external watching/history and the T5 synchronous resource-card cost were the next blockers and are resolved in the following stage.
+
+### Git
+
+- T8 code commit: `739c048` (`feat: register exported cursor packages in library`).
+
+## 2026-09-14 - v2.7 T3/T5 Closure: History, External Reconciliation And Virtual Resources
+
+### Completed
+
+- Added bounded, immutable editor history for role assignments, replacement-pool contents, hotspot overrides and original-source associations. Replacement, unassignment, pool deletion/clear and hotspot edits support icon-button plus `Ctrl+Z`/`Ctrl+Y` undo/redo and continue through the serial save controller.
+- Added `QFileSystemWatcher` reconciliation for the scheme root and manifests. It hashes only after a filesystem event, re-registers manifest paths after atomic replacement, updates known internal names incrementally and never polls the full library on a timer.
+- Replaced resource-card QWidget construction with `QListView + QAbstractListModel + QStyledItemDelegate`. Metadata streams from one cancellable worker; model mutation and QPixmap creation stay on the GUI thread; only visible rows request the existing bounded composite preview cache.
+- Cached applicable and complete scheme indexes as one generation, removed repeated resource-only scans and reused sorted order. The top recent picker is capped at 24 buttons while the hidden compatibility selector and resource model retain every scheme.
+- Resize now changes view geometry without rebuilding the library or rewriting schemes. Scroll restoration waits for metadata population after a library refresh.
+
+### Validation
+
+- Full compileall and unittest discovery passed 106 tests in 28.049 seconds.
+- Added UI regressions for combined role/pool/hotspot undo/redo, undo after clearing the pool, atomic manifest replacement twice, model/delegate resource cards and external refresh isolation.
+- Actual 11-visible-scheme library: resource `render()` returned in 0.47ms; metadata/preview loading GUI heartbeat P95 28.07ms, max 111.63ms; first visible preview completed while offscreen and only visible rows decoded.
+- Generated 1,000-scheme test library: scheme index plus initial editor load 1,686.08ms; quick picker 24 buttons; resource render 0.42ms; 1,000 model rows streamed in 1,579.18ms; loading heartbeat P95 18.73ms, max 53.44ms; zero per-card `CursorPreview` widgets.
+- Offscreen 1280x800 screenshot `mouse-v27-resource-delegate.png` showed three columns, two complete visible rows, up to 20 real cursor thumbnails per loaded card and placeholders only for pending visible work. Offscreen Chinese glyph boxes remain an environment limitation, not a packaged-font result.
+
+### Pending
+
+- T9 final candidate packaging, installed/portable real-window launch, startup series, tray/shortcut/uninstall walkthrough, Windows cursor apply/restore and release report.
+- Win10 x64, 100/125/150/200% real DPI and clean-machine offline export remain external/manual gates. The 1,000-scheme initial index is intentionally complete but still takes about 1.7 seconds; it no longer blocks resource scrolling after the shell is populated.
+
+### Git
+
+- T3/T5 closure commit: `c63bd9d` (`perf: virtualize resources and reconcile editor state`).
+
+## 2026-09-14 - v2.7 T9 Candidate Packaging And Native Acceptance
+
+### Completed
+
+- Set `APP_VERSION` to 2.7.0 and hardened update downloads with streamed size/SHA-256 verification, `.part` staging and atomic replacement.
+- Changed the release workflow to create a draft, upload exactly the installer/portable/checksum assets, verify remote names and sizes, then publish without deleting an existing release.
+- Built one-file, one-dir ZIP and Inno installer packages from the same candidate. Public checksums use stable English asset names; the local manifest records all Chinese build names.
+- Fixed clean first launch treating the loading placeholder as a real scheme. Fixed silent setup launching a GUI and holding process-tree waits open. Added empty install-directory cleanup.
+- Added a documented `SetSystemCursor` fallback after real Windows 11 testing showed `SPI_SETCURSORS` returning false with no useful error. The fallback preloads all 17 files before mutation and old missing paths use Windows defaults.
+- Made startup diagnostics opt-in and moved them out of the error log. Normal production launches no longer append two false error sections; the benchmark script enables the dedicated diagnostics file explicitly.
+- Performed real install/overwrite/uninstall/reinstall, shortcut, Windows uninstall registry, close-to-tray/wake, system cursor apply and restore checks. Twelve real user manifests retained identical hashes across uninstall.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 113 tests in 23.380 seconds.
+- Final runtime checks passed for one-file, one-dir and installed builds.
+- Preview startup, 10 runs each: one-dir median 1.635s/P95 1.884s; one-file median 4.029s/P95 4.259s; no timeouts.
+- Actual 17-role apply used 17 immutable files; restore matched the original scheme metadata and all role content, leaving `cursor_state_uncertain=false`.
+- Final hashes: portable `C614D41A6DBC410DABDBFEA59AAF086D6B06AA7B116BBBDD809DC9ECE14E0C2F`; fast ZIP `C7A0492137AC6D8B81DE4D1B8B4480617DD168554C46D7B3B29EA50268287DB6`; installer `18E90778DDB53B895995B36545AB86B5AAF99DF37427D5245350813A6D52A506`.
+
+### Pending
+
+- Win10 x64 and physical 100/125/150/200% DPI/cross-monitor checks.
+- Clean VM export with no system Python, 60-second tray resource trace and a visible installer-wizard screenshot walkthrough.
+- GitHub tag/release publication and post-upload English-name download/hash verification. The workflow is prepared but no release was published in this stage.
+
+### Git
+
+- Release safety: `2e95264`.
+- First-launch/setup fixes: `f04ead8`, `afebafd`.
+- Windows cursor reload fallback: `451f292`.
+
+## 2026-09-14 - v2.7 Cursor Size Hotfix And Rebuild
+
+### Completed
+
+- Fixed live-size requests racing in independent daemon threads. The Scheme page now runs one coalescing worker, serializes with scheme application and guarantees that the latest selected level is the final applied value.
+- Removed the registry-only early return, typed the undocumented `SPI_SETCURSORBASESIZE` call explicitly, and synchronized `CursorBaseSize`, Accessibility `CursorSize` and `current_applied.json`.
+- Made scheme apply, restore and rollback use the same validated 32-256px/16px-step contract. Invalid manifest sizes are rejected instead of being clamped silently to the maximum.
+- Persisted `cursor_size_pixels` from editor saves. Automatic, timer, input and weekday switching now apply the saved size; legacy manifests without a size preserve the current system value.
+- Loaded saved size into the editor without changing Windows merely by selecting a scheme. Size edits auto-save only when a real scheme exists.
+- Replaced the cursor-focus action's pushpin icon with the existing Fluent asterisk/crosshair icon.
+- Kept startup profiling out of the production error log: it now requires `MOUSEPOINTER_STARTUP_DIAGNOSTICS=1` and writes `startup-diagnostics.md`.
+
+### Validation
+
+- Full compileall and unittest discovery passed 117 tests in 18.488 seconds.
+- Added regressions for saved-size propagation into automatic apply, legacy no-size behavior, supported-size normalization, editor persistence and latest-request-wins concurrency.
+- Actual Windows 11 size round trip passed at 48px/level 2 and 80px/level 4, then restored 64px/level 3. The current-scheme automatic apply path retained 64px instead of jumping to maximum.
+- Rebuilt all three release artifacts from commit `0dfdc60`; one-file and one-dir runtime checks passed. Silent installer overwrite exited 0, registered 2.7.0, and the installed executable hash matches the rebuilt one-dir executable.
+
+### Artifacts
+
+- Portable: 94,737,772 bytes; SHA-256 `7C8BD9BB61E715EC7C25CA245D5AB5138CA5BB563FF31629C6DFCFD00D888B39`.
+- Fast ZIP: 81,319,879 bytes; SHA-256 `6FC62F1D6F2874F9D463DFCBD3C078CDF32B96CFFBFC7D6FB6E907F333BBE838`.
+- Installer: 59,519,142 bytes; SHA-256 `9D8A34AD1E681E96F5928AF39A8DD92EDA52EC4FFB78E54E583BE6DEA7B960AC`.
+
+### Pending
+
+- Win10 x64 and physical multi-DPI/cross-monitor size verification remain external release gates.
+- GitHub tag/release publication remains intentionally separate from the local candidate rebuild.
+
+### Git
+
+- Cursor-size and diagnostics fix: `0dfdc60` (`fix: stabilize cursor size updates`).
+
+## 2026-09-15 - v2.7 Native Cursor Handle Size Fix
+
+### Root Cause
+
+- The first cursor-size hotfix synchronized `CursorBaseSize`, Accessibility `CursorSize`, scheme manifests and worker ordering, but it only verified registry/state values. That was insufficient for custom cursor files.
+- `SPI_SETCURSORBASESIZE` updated the Windows setting while the current custom cursor handles remained at their previously loaded dimensions. Scheduled applies then called `LoadImageW` with `cx=0, cy=0`, so each CUR/ANI file was installed at its intrinsic size. This caused live updates to appear at the minimum and some scheduled schemes to jump to the maximum.
+
+### Completed
+
+- Added an explicit-size refresh contract to `cursor_core.windows`. Live resize, scheme apply, scheduled apply, restore and rollback now reload all 17 registry cursor files with the requested `LoadImageW` width/height before installing them through `SetSystemCursor`.
+- Preserved the existing preload-before-mutation behavior so missing or unreadable role files fail before any system role is replaced.
+- Added rollback to live resizing. A refresh failure restores the previous size and handles; a failed rollback records `cursor_state_uncertain=true` and logs the exact failure.
+- Kept the no-size compatibility path unchanged for legacy direct callers.
+
+### Validation
+
+- Full compileall passed; unittest discovery passed 120 tests in 22.682 seconds.
+- Real Windows handle inspection, not only registry inspection, produced: 32px request -> 32x32 Arrow handle; 48px -> 48x48; 80px -> 80x80; final restore -> 64x64.
+- The same `apply_library_scheme` entry used by timer/input/week switching applied `优香 Win7` at its saved 48px and produced a real 48x48 Arrow handle, then restored the original `流萤的鼠标指针` state at 64x64.
+- Rebuilt one-file, fast-start ZIP and Inno installer artifacts. One-file, onedir and installed `--runtime-check` all exited 0. Silent overwrite installation exited 0; Windows reports version 2.7.0 and the installed executable hash equals the rebuilt onedir executable hash.
+
+### Artifacts
+
+- Portable: 94,737,382 bytes; SHA-256 `54B02265BE179B3511DE59747CA7E7B9BA96C4C4017A388CF85A528387AF7306`.
+- Fast ZIP: 81,318,572 bytes; SHA-256 `871B1C80F199F116DFFF3D975DE2358122F592530C8D786FD1BD5326D7D8A626`.
+- Installer: 59,524,124 bytes; SHA-256 `68AE3B874C0F8214B85FAFCD65B4AC8976177924F8E37247058DFB31EF93FDCD`.
+- Installed/onedir executable: SHA-256 `8CEE274B92C61C84094EEF9BABF98F65665E0A99B55244D35B21565ABF037970`.
+
+### Pending
+
+- Win10 x64 and physical multi-DPI/cross-monitor verification remain external release gates.
+- GitHub tag/release publication remains separate from this local corrected candidate.
+
+### Git
+
+- Native handle sizing fix: `8d8d491` (`fix: resize installed cursors at apply time`).

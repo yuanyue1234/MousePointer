@@ -28,9 +28,13 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from cursor_core import importer as core_importer
+from cursor_core import cursor_codec as core_cursor_codec
 from cursor_core import exporter as core_exporter
 from cursor_core import inf as core_inf
 from cursor_core import matching as core_matching
+from cursor_core import package_installer as core_package_installer
+from cursor_core import rendering as core_rendering
+from cursor_core import schemes as core_schemes
 from cursor_core import storage as core_storage
 from cursor_core import switching as core_switching
 from cursor_core import windows as core_windows
@@ -89,7 +93,7 @@ SCHEDULED_TASK_NAME = "MousePointerBackground"
 PIXEL_GUIDE_URL = "https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg"
 ASUNNY_URL = "https://asunny.top/"
 DEFAULT_GITHUB_URL = "https://github.com/yuanyue1234/MousePointer"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.2"
 BUILD_COMMIT = "source"
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "MouseCursorPointerManager"
 APP_PUBLISHER = "MousePointer"
@@ -158,10 +162,12 @@ def startup_timing_mark(name: str) -> None:
 def startup_timing_flush() -> None:
     if "_start" not in _STARTUP_TIMING:
         return
+    if os.environ.get("MOUSEPOINTER_STARTUP_DIAGNOSTICS", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return
     startup_timing_mark("startup.total")
-    ERROR_LOG.parent.mkdir(parents=True, exist_ok=True)
-    rotate_error_log()
-    with ERROR_LOG.open("a", encoding="utf-8") as handle:
+    diagnostics_log = APP_DATA / "startup-diagnostics.md"
+    diagnostics_log.parent.mkdir(parents=True, exist_ok=True)
+    with diagnostics_log.open("a", encoding="utf-8") as handle:
         handle.write(f"\n## {datetime.now():%Y-%m-%d %H:%M:%S} startup.diagnostics\n\n```text\n")
         for key, value in sorted(((k, v) for k, v in _STARTUP_TIMING.items() if k != "_start"), key=lambda item: item[1]):
             handle.write(f"{key}={value:.3f}s\n")
@@ -261,7 +267,7 @@ def setting_enabled(key: str, default: bool = False) -> bool:
 
 
 def file_association_enabled() -> bool:
-    return setting_enabled(CURSOR_FILE_ASSOCIATION_KEY, default=True)
+    return setting_enabled(CURSOR_FILE_ASSOCIATION_KEY, default=False)
 
 
 def inf_file_association_enabled() -> bool:
@@ -522,9 +528,12 @@ def release_update_info(repo_url: str | None = None) -> dict:
     }
     if available:
         asset = release_asset_for_current_app(release)
+        checksum = release_asset_checksum(release, asset)
         info["asset"] = {
             "name": str(asset.get("name", "")),
             "browser_download_url": str(asset.get("browser_download_url", "")),
+            "size": int(asset.get("size") or 0),
+            "sha256": checksum,
         }
     return info
 
@@ -546,17 +555,71 @@ def release_asset_for_current_app(release: dict) -> dict:
     raise RuntimeError(f"Release 中没有找到可下载的{expected}。")
 
 
+def release_asset_checksum(release: dict, asset: dict) -> str:
+    digest = str(asset.get("digest", "") or "").strip().lower()
+    if digest.startswith("sha256:") and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        return digest.split(":", 1)[1]
+    checksum_asset = next(
+        (item for item in release.get("assets", []) if item.get("name") == "SHA256SUMS.txt"),
+        None,
+    )
+    if not checksum_asset or not checksum_asset.get("browser_download_url"):
+        raise RuntimeError("Release 缺少可验证的 SHA256SUMS.txt，已停止自动更新。")
+    request = urllib.request.Request(
+        str(checksum_asset["browser_download_url"]),
+        headers={"User-Agent": "MousePointer"},
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        payload = response.read(256 * 1024 + 1)
+    if len(payload) > 256 * 1024:
+        raise RuntimeError("Release 校验清单异常过大，已停止自动更新。")
+    expected_name = str(asset.get("name", ""))
+    for line in payload.decode("utf-8-sig").splitlines():
+        match = re.fullmatch(r"([0-9A-Fa-f]{64})\s+\*?(.+)", line.strip())
+        if match and match.group(2).strip() == expected_name:
+            return match.group(1).lower()
+    raise RuntimeError(f"SHA256SUMS.txt 未包含更新资产：{expected_name}")
+
+
 def download_release_asset(asset: dict) -> Path:
     url = asset.get("browser_download_url")
-    name = asset.get("name") or PORTABLE_EXE_NAME
+    name = str(asset.get("name") or PORTABLE_EXE_NAME)
     if not url:
         raise RuntimeError("Release 资产缺少下载地址。")
+    if Path(name).name != name or not name.lower().endswith(".exe"):
+        raise RuntimeError("Release 更新资产名称无效。")
+    expected_size = int(asset.get("size") or 0)
+    expected_hash = str(asset.get("sha256") or "").strip().lower()
+    if expected_size <= 0 or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise RuntimeError("Release 更新资产缺少大小或 SHA-256，已停止下载。")
     target = APP_DATA / "updates" / name
+    partial = target.with_name(f"{target.name}.part")
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial.unlink(missing_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "MousePointer"})
-    with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as handle:
-        shutil.copyfileobj(response, handle)
-    return target
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as handle:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                received += len(block)
+                if received > expected_size:
+                    raise RuntimeError("下载内容超过 Release 标注大小，已停止更新。")
+                digest.update(block)
+                handle.write(block)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if received != expected_size:
+            raise RuntimeError(f"更新下载不完整：应为 {expected_size} 字节，实际 {received} 字节。")
+        if digest.hexdigest().lower() != expected_hash:
+            raise RuntimeError("更新文件 SHA-256 校验失败，未执行安装。")
+        os.replace(partial, target)
+        return target
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def launch_update_replacer(downloaded: Path) -> None:
@@ -643,33 +706,32 @@ def write_png_cursor(image: Image.Image, output_path: Path, role: CursorRole, si
 
 
 def rewrite_cur_hotspot(source: Path, output_path: Path, hotspot_ratio: tuple[float, float]) -> None:
-    data = bytearray(source.read_bytes())
-    if len(data) < 6:
-        shutil.copy2(source, output_path)
-        return
-    reserved, icon_type, count = struct.unpack_from("<HHH", data, 0)
-    if reserved != 0 or icon_type != 2 or count <= 0:
-        shutil.copy2(source, output_path)
-        return
-    for index in range(count):
-        offset = 6 + index * 16
-        if offset + 16 > len(data):
-            break
-        width = data[offset] or 256
-        height = data[offset + 1] or 256
-        hot_x = max(0, min(width - 1, int(round(hotspot_ratio[0] * (width - 1)))))
-        hot_y = max(0, min(height - 1, int(round(hotspot_ratio[1] * (height - 1)))))
-        struct.pack_into("<HH", data, offset + 4, hot_x, hot_y)
-    output_path.write_bytes(data)
+    output_path.write_bytes(core_cursor_codec.rewrite_cur_hotspot_bytes(source.read_bytes(), hotspot_ratio))
+
+
+def rewrite_ani_hotspot(source: Path, output_path: Path, hotspot_ratio: tuple[float, float]) -> None:
+    output_path.write_bytes(core_cursor_codec.rewrite_ani_hotspot_bytes(source.read_bytes(), hotspot_ratio))
+
+
+def cursor_hotspot_ratio(path: Path) -> tuple[float, float] | None:
+    return core_cursor_codec.path_hotspot_ratio(path)
+
+
+def cursor_is_animated(path: Path) -> bool:
+    with Path(path).open("rb") as handle:
+        return core_cursor_codec.is_ani_data(handle.read(12))
 
 
 def convert_to_cursor(source: Path, output_path: Path, role: CursorRole, size: int, hotspot_ratio: tuple[float, float] | None = None) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if source.suffix.lower() == ".cur" and hotspot_ratio:
-        rewrite_cur_hotspot(source, output_path.with_suffix(".cur"), hotspot_ratio)
-        return
     if source.suffix.lower() in {".cur", ".ani"}:
-        shutil.copy2(source, output_path.with_suffix(source.suffix.lower()))
+        data = source.read_bytes()
+        if hotspot_ratio and core_cursor_codec.is_ani_data(data):
+            output_path.write_bytes(core_cursor_codec.rewrite_ani_hotspot_bytes(data, hotspot_ratio))
+        elif hotspot_ratio and core_cursor_codec.is_cur_data(data):
+            output_path.write_bytes(core_cursor_codec.rewrite_cur_hotspot_bytes(data, hotspot_ratio))
+        else:
+            shutil.copy2(source, output_path)
         return
     write_png_cursor(image_from_path(source), output_path, role, size, hotspot_ratio)
 
@@ -682,17 +744,17 @@ def installer_source(
 ) -> str:
     return f'''import ctypes
 import os
-import shutil
 import sys
 import traceback
-import winreg
 from datetime import datetime
 from pathlib import Path
 
+from cursor_core.package_installer import PackageApplyError, install_cursor_package
+
 THEME_NAME = {json.dumps(theme_name, ensure_ascii=False)}
-CURSOR_FILES = {json.dumps(files, ensure_ascii=False, indent=4)}
 CURSOR_SIZE_PIXELS = {json.dumps(cursor_size_pixels)}
 INF_FILE_NAME = {json.dumps(inf_file_name, ensure_ascii=False)}
+PACKAGE_MANIFEST = "mousepointer-package.json"
 
 
 def resource_path(relative):
@@ -703,85 +765,55 @@ def resource_path(relative):
 
 
 def log_error(exc):
-    log = Path(__file__).resolve().with_name("错误记录.txt")
+    root = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemeBuilder"
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / "错误记录.txt"
     with log.open("a", encoding="utf-8") as handle:
-        handle.write(f"\\n## {{datetime.now():%Y-%m-%d %H:%M:%S}} 安装失败\\n\\n```text\\n{{''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))}}\\n```\\n")
+        handle.write(f"\\n## {{datetime.now():%Y-%m-%d %H:%M:%S}} 方案安装失败\\n\\n```text\\n{{''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))}}\\n```\\n")
 
 
 def show_message(title, text, flags=0):
     ctypes.windll.user32.MessageBoxW(0, str(text), title, flags)
 
 
-def broadcast_settings_change(area):
-    message = ctypes.create_unicode_buffer(area)
-    result = ctypes.c_size_t()
-    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, ctypes.cast(message, ctypes.c_void_p), 0x0002, 1000, ctypes.byref(result))
-
-
-def apply_cursor_size(size):
-    if not size:
-        return
-    size = max(1, min(256, int(size)))
-    if size <= 32:
-        step = 1
-    elif size >= 256:
-        step = 15
-    else:
-        step = max(1, min(15, int(round((size - 32) / 16.0)) + 1))
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Control Panel\\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, size)
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\\Microsoft\\Accessibility", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "CursorSize", 0, winreg.REG_DWORD, step)
-    if not ctypes.windll.user32.SystemParametersInfoW(0x2029, 0, ctypes.c_void_p(size), 0x01 | 0x02):
-        raise ctypes.WinError(ctypes.windll.kernel32.GetLastError())
-    broadcast_settings_change("Control Panel\\\\Cursors")
-    broadcast_settings_change("SOFTWARE\\\\Microsoft\\\\Accessibility")
-
-
-def install():
-    target_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "MouseCursorThemes" / THEME_NAME
-    target_dir.mkdir(parents=True, exist_ok=True)
-    inf_source = resource_path(INF_FILE_NAME)
-    if inf_source.exists():
-        shutil.copy2(inf_source, target_dir / INF_FILE_NAME)
-    installed = {{}}
-    for reg_name, file_name in CURSOR_FILES.items():
-        src = resource_path("assets") / file_name
-        dst = target_dir / file_name
-        shutil.copy2(src, dst)
-        installed[reg_name] = str(dst)
-
-    apply_cursor_size(CURSOR_SIZE_PIXELS)
-    ctypes.windll.user32.SystemParametersInfoW(0x0057, 0, None, 0x01 | 0x02)
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\\Cursors", 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, THEME_NAME)
-        winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, 2)
-        if CURSOR_SIZE_PIXELS:
-            winreg.SetValueEx(key, "CursorBaseSize", 0, winreg.REG_DWORD, int(CURSOR_SIZE_PIXELS))
-        for reg_name, file_path in installed.items():
-            winreg.SetValueEx(key, reg_name, 0, winreg.REG_EXPAND_SZ, file_path)
-
-    ctypes.windll.user32.SystemParametersInfoW(0x0057, 0, None, 0x01 | 0x02)
-    broadcast_settings_change("Control Panel\\\\Cursors")
-    return target_dir
-
-
 def main():
+    register_only = "--register-only" in sys.argv
+    quiet = "--quiet" in sys.argv
     try:
-        target = install()
+        result = install_cursor_package(
+            resource_path("."),
+            apply_scheme=not register_only,
+            notify_manager=True,
+        )
+    except PackageApplyError as exc:
+        log_error(exc)
+        if not quiet:
+            show_message(
+                "鼠标样式已入库，应用失败",
+                f"已加入资源库：{{exc.result.snapshot.name}}\\n位置：{{exc.result.snapshot.scheme_dir}}\\n\\n应用失败：{{exc.cause}}",
+                0x30,
+            )
+        raise SystemExit(2)
     except Exception as exc:
         log_error(exc)
-        show_message("鼠标样式安装失败", str(exc), 0x10)
-        raise
+        if not quiet:
+            show_message("鼠标样式安装失败", str(exc), 0x10)
+        raise SystemExit(1)
     else:
-        show_message("鼠标样式安装完成", f"已安装：{{THEME_NAME}}\\n文件位置：{{target}}", 0x40)
+        action = "已存在，已复用" if result.reused else "已加入资源库"
+        if quiet:
+            return
+        verb = "注册" if register_only else "应用"
+        show_message(
+            "鼠标样式安装完成",
+            f"{{action}}并{{verb}}：{{result.snapshot.name}}\\n位置：{{result.snapshot.scheme_dir}}",
+            0x40,
+        )
 
 
 if __name__ == "__main__":
     main()
 '''
-
-
 def find_python_with_pyinstaller() -> str:
     creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     if not IS_FROZEN:
@@ -879,47 +911,7 @@ def pixels_to_size_level(pixels: int) -> int:
 
 
 def render_cursor_with_windows(path: Path, size: int) -> Image.Image | None:
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    IMAGE_CURSOR = 2
-    LR_LOADFROMFILE = 0x10
-    DI_NORMAL = 0x3
-    hcursor = user32.LoadImageW(None, str(path), IMAGE_CURSOR, size, size, LR_LOADFROMFILE)
-    if not hcursor:
-        return None
-    hdc_screen = user32.GetDC(None)
-    hdc = gdi32.CreateCompatibleDC(hdc_screen)
-    hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, size, size)
-    old = gdi32.SelectObject(hdc, hbmp)
-    brush = gdi32.CreateSolidBrush(0x00FAF8F8)
-    rect = (ctypes.c_long * 4)(0, 0, size, size)
-    user32.FillRect(hdc, ctypes.byref(rect), brush)
-    user32.DrawIconEx(hdc, 0, 0, hcursor, size, size, 0, None, DI_NORMAL)
-    raw = ctypes.create_string_buffer(size * size * 4)
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [
-            ("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
-            ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
-            ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32), ("biYPelsPerMeter", ctypes.c_int32),
-            ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32),
-        ]
-    class BITMAPINFO(ctypes.Structure):
-        _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", ctypes.c_uint32 * 3)]
-    bmi = BITMAPINFO()
-    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-    bmi.bmiHeader.biWidth = size
-    bmi.bmiHeader.biHeight = -size
-    bmi.bmiHeader.biPlanes = 1
-    bmi.bmiHeader.biBitCount = 32
-    gdi32.GetDIBits(hdc, hbmp, 0, size, raw, ctypes.byref(bmi), 0)
-    gdi32.SelectObject(hdc, old)
-    gdi32.DeleteObject(hbmp)
-    gdi32.DeleteObject(brush)
-    gdi32.DeleteDC(hdc)
-    user32.ReleaseDC(None, hdc_screen)
-    user32.DestroyCursor(hcursor)
-    image = Image.frombuffer("RGBA", (size, size), raw, "raw", "BGRA", 0, 1)
-    return normalize_cursor_bitmap_alpha(image)
+    return core_rendering.render_cursor_with_windows(path, size)
 
 
 def normalize_cursor_bitmap_alpha(image: Image.Image) -> Image.Image:
@@ -1654,12 +1646,12 @@ def run_pystray_tray() -> None:
                 continue
             if item.get("mode") == "timer":
                 interval = max(1, int(item.get("interval_seconds") or 0))
-                if time.time() - state["last_timer_at"] >= interval:
+                if time.monotonic() - state["last_timer_at"] >= interval:
                     scheme = pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), state["timer_index"], item.get("selected_schemes"))
-                    state["timer_index"] += 1
-                    state["last_timer_at"] = time.time()
                     if scheme:
                         apply_library_scheme(scheme)
+                        state["timer_index"] += 1
+                        state["last_timer_at"] = time.monotonic()
                 continue
             scheme = item.get("scheme", "")
             key = f"{now:%Y-%m-%d}|{item.get('time')}|{scheme}"
@@ -1672,7 +1664,7 @@ def run_pystray_tray() -> None:
         scheme = week_items.get(str(now.weekday()))
         key = f"{now:%Y-%m-%d}|week|{scheme}"
         if scheme and key != state["last_key"]:
-            picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else scheme
+            picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else pick_scheduled_scheme(scheme)
             if picked:
                 apply_library_scheme(picked)
             state["last_key"] = key
@@ -1739,12 +1731,12 @@ def run_background() -> None:
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if time.time() - last_timer_at >= interval:
+                    if time.monotonic() - last_timer_at >= interval:
                         scheme = pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), timer_index, item.get("selected_schemes"))
-                        timer_index += 1
-                        last_timer_at = time.time()
                         if scheme:
                             apply_library_scheme(scheme)
+                            timer_index += 1
+                            last_timer_at = time.monotonic()
                     continue
                 key = f"{now:%Y-%m-%d}|{item.get('time')}|{item.get('scheme')}"
                 if item.get("time") == now.strftime("%H:%M") and key != last_key:
@@ -1755,7 +1747,7 @@ def run_background() -> None:
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != last_key:
-                picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else scheme
+                picked = pick_scheduled_scheme(scheme, "随机", 0) if scheme == RANDOM_SCHEME_VALUE else pick_scheduled_scheme(scheme)
                 if picked:
                     apply_library_scheme(picked)
                 last_key = key
@@ -1852,14 +1844,17 @@ def current_input_state(timeout_ms: int = 15) -> str:
     return "zh" if open_status and (conversion_mode & 1) else "en"
 
 
-def apply_library_scheme(theme: str) -> None:
-    scheme_dir = SCHEME_LIBRARY / theme
-    manifest_path = scheme_dir / "scheme.json"
-    if not manifest_path.exists():
-        raise RuntimeError(f"方案库中没有找到：{theme}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files = manifest.get("files", {})
-    apply_refreshed_cursor_scheme(theme, {reg_name: str(scheme_dir / name) for reg_name, name in files.items()})
+def apply_library_scheme(theme: str, *, backup: bool = False) -> None:
+    snapshot = load_scheme_snapshot(theme)
+    cursor_size = snapshot.manifest.get("cursor_size_pixels")
+    options = {"backup": backup}
+    if cursor_size is not None:
+        options["cursor_size_pixels"] = cursor_size
+    apply_refreshed_cursor_scheme(
+        snapshot.name,
+        {reg_name: str(snapshot.scheme_dir / name) for reg_name, name in snapshot.files.items()},
+        **options,
+    )
 
 
 def next_switch_text(schedule_items: list[dict[str, str]], week_items: dict[str, str]) -> str:
@@ -2049,26 +2044,35 @@ def prepare_application_uninstall() -> None:
 
 def ani_frame_paths(path: Path) -> list[Path]:
     data = path.read_bytes()
+    metadata = core_cursor_codec.parse_ani(data)
     frames: list[Path] = []
-    offset = 0
     stat = path.stat()
     source_key = hashlib.sha256(
         f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:16]
     cache_dir = WORK_ROOT / "ani_frames" / f"{sanitize_name(path.stem)}_{source_key}"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    while True:
-        index = data.find(b"icon", offset)
-        if index < 0 or index + 8 > len(data):
-            break
-        size = int.from_bytes(data[index + 4:index + 8], "little", signed=False)
-        payload = data[index + 8:index + 8 + size]
-        if len(payload) > 22:
-            frame_path = cache_dir / f"frame_{len(frames):03d}.cur"
-            frame_path.write_bytes(payload)
+    for index, payload in enumerate(metadata.frames):
+        if payload:
+            suffix = ".cur" if core_cursor_codec.is_cur_data(payload) else ".ico"
+            frame_path = cache_dir / f"frame_{index:03d}{suffix}"
+            if not frame_path.exists() or frame_path.read_bytes() != payload:
+                frame_path.write_bytes(payload)
             frames.append(frame_path)
-        offset = index + 8 + size + (size % 2)
-    return frames[:60]
+    return frames
+
+
+def ani_playback_steps(path: Path) -> list[tuple[Path, int]]:
+    metadata = core_cursor_codec.parse_ani(Path(path).read_bytes())
+    frames = ani_frame_paths(path)
+    sequence = metadata.sequence or tuple(range(len(frames)))
+    steps: list[tuple[Path, int]] = []
+    for index, frame_index in enumerate(sequence):
+        if frame_index >= len(frames):
+            continue
+        rate = metadata.rates[index] if index < len(metadata.rates) else metadata.default_rate
+        steps.append((frames[frame_index], max(1, round(max(1, rate) * 1000 / 60))))
+    return steps
 
 
 def _sync_windows_core() -> None:
@@ -2102,6 +2106,56 @@ def replace_directory(staging: Path, target: Path) -> None:
 
 def read_json_dict(path: Path) -> dict:
     return core_storage.read_json_dict(path)
+
+
+def load_scheme_snapshot(theme: str) -> core_schemes.SchemeSnapshot:
+    return core_schemes.load_scheme(SCHEME_LIBRARY, theme, ROLE_BY_REG)
+
+
+def commit_prepared_scheme(
+    theme: str,
+    prepared_dir: Path,
+    manifest: dict,
+    expected_revision: int | None = None,
+) -> core_schemes.SchemeSnapshot:
+    return core_schemes.commit_prepared_scheme(
+        SCHEME_LIBRARY,
+        theme,
+        prepared_dir,
+        manifest,
+        ROLE_BY_REG,
+        expected_revision=expected_revision,
+    )
+
+
+def create_scheme(theme: str) -> core_schemes.SchemeSnapshot:
+    return core_schemes.create_scheme(SCHEME_LIBRARY, theme, theme, ROLE_BY_REG)
+
+
+def register_cursor_package(package_root: Path) -> core_package_installer.PackageInstallResult:
+    return core_package_installer.register_cursor_package(package_root, SCHEME_LIBRARY, ROLE_BY_REG)
+
+
+def rename_scheme_display(
+    theme: str,
+    display_name: str,
+    expected_revision: int | None = None,
+) -> core_schemes.SchemeSnapshot:
+    return core_schemes.rename_scheme_display(
+        SCHEME_LIBRARY,
+        theme,
+        display_name,
+        ROLE_BY_REG,
+        expected_revision=expected_revision,
+    )
+
+
+def delete_scheme_to_trash(theme: str) -> core_schemes.DeletedScheme:
+    return core_schemes.delete_scheme_to_trash(SCHEME_LIBRARY, theme, ROLE_BY_REG)
+
+
+def restore_deleted_scheme(deleted: core_schemes.DeletedScheme | Path) -> core_schemes.SchemeSnapshot:
+    return core_schemes.restore_deleted_scheme(SCHEME_LIBRARY, deleted, ROLE_BY_REG)
 
 
 def map_files_to_roles(files: list[Path]) -> dict[str, Path]:
@@ -2180,9 +2234,14 @@ def default_cursor_path(role_or_reg) -> Path | None:
     return core_windows.default_cursor_path(role_or_reg)
 
 
-def set_system_cursor_size(pixels: int) -> None:
+def cursor_scheme_token() -> str:
     _sync_windows_core()
-    core_windows.set_system_cursor_size(pixels)
+    return core_windows.cursor_scheme_token()
+
+
+def set_system_cursor_size(pixels: int, *, expected_token: str | None = None, cancel_event=None) -> bool:
+    _sync_windows_core()
+    return core_windows.set_system_cursor_size(pixels, expected_token=expected_token, cancel_event=cancel_event)
 
 
 def broadcast_cursor_change(timeout_ms: int = 120) -> None:
@@ -2225,9 +2284,9 @@ def apply_cursor_scheme(theme_name: str, cursor_files: dict[str, str], backup: b
     core_windows.apply_cursor_scheme(theme_name, cursor_files, backup=backup, cursor_size_pixels=cursor_size_pixels)
 
 
-def refresh_mouse_parameters() -> None:
+def refresh_mouse_parameters(cursor_size_pixels: int | None = None) -> None:
     _sync_windows_core()
-    core_windows.refresh_mouse_parameters()
+    core_windows.refresh_mouse_parameters(cursor_size_pixels)
 
 
 def MAKEINTRESOURCE(word: int) -> ctypes.c_void_p:
@@ -2239,9 +2298,20 @@ def reset_to_default_cursor_scheme() -> None:
     core_windows.reset_to_default_cursor_scheme()
 
 
-def apply_refreshed_cursor_scheme(theme_name: str, cursor_files: dict[str, str], cursor_size_pixels: int | None = None) -> None:
+def apply_refreshed_cursor_scheme(
+    theme_name: str,
+    cursor_files: dict[str, str],
+    cursor_size_pixels: int | None = None,
+    *,
+    backup: bool = True,
+) -> None:
     _sync_windows_core()
-    core_windows.apply_refreshed_cursor_scheme(theme_name, cursor_files, cursor_size_pixels)
+    core_windows.apply_refreshed_cursor_scheme(
+        theme_name,
+        cursor_files,
+        cursor_size_pixels,
+        backup=backup,
+    )
 
 
 def register_cursor_file_associations(exe_path: Path | None = None) -> None:

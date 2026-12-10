@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -25,7 +27,16 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import CaptionLabel, CardWidget, PrimaryPushButton, PushButton, StrongBodyLabel, SubtitleLabel
+from qfluentwidgets import (
+    CaptionLabel,
+    CardWidget,
+    FluentIcon as FIF,
+    PrimaryPushButton,
+    PushButton,
+    StrongBodyLabel,
+    SubtitleLabel,
+    ToolButton,
+)
 
 from cursor_core.cursors import (
     cursor_kind as core_cursor_kind,
@@ -59,15 +70,51 @@ class DropArea(CardWidget):
 
 
 class SegmentedSizeBar(QWidget):
+    valueChanged = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.value = 3
         self.setFixedHeight(20)
         self.setMinimumWidth(180)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("鼠标大小")
+        self.setToolTip("点击或拖动调整大小，也可用左右方向键")
 
     def setValue(self, value: int) -> None:
         self.value = max(1, min(15, int(value)))
         self.update()
+
+    def chooseValue(self, value: int) -> None:
+        value = max(1, min(15, value))
+        if value != self.value:
+            self.setValue(value)
+            self.valueChanged.emit(value)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.chooseValue(int(event.position().x() * 15 / max(1, self.width())) + 1)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.LeftButton:
+            self.chooseValue(int(event.position().x() * 15 / max(1, self.width())) + 1)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        targets = {Qt.Key_Left: self.value - 1, Qt.Key_Down: self.value - 1,
+                   Qt.Key_Right: self.value + 1, Qt.Key_Up: self.value + 1,
+                   Qt.Key_Home: 1, Qt.Key_End: 15}
+        if event.key() in targets:
+            self.chooseValue(targets[event.key()])
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -188,6 +235,11 @@ class CursorPreview(QLabel):
             self.setText("...")
         self.update()
 
+    def setImage(self, image: Image.Image) -> None:
+        pixmap = pixmap_from_image(image.convert("RGBA"))
+        self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.update()
+
     def setRoleIcon(self, backend, role, size: int = 42) -> None:
         if not role:
             self.badgeText = ""
@@ -242,9 +294,15 @@ class PreviewPane(QWidget):
         self.pixmap = QPixmap()
         self.follow = False
         self.pointer = QPoint()
+        self.hotspotRatio = (0.0, 0.0)
 
-    def setPreview(self, pixmap: QPixmap):
+    def setPreview(self, pixmap: QPixmap, hotspot_ratio: tuple[float, float] | None = None):
         self.pixmap = pixmap
+        if hotspot_ratio is not None:
+            self.hotspotRatio = (
+                max(0.0, min(1.0, float(hotspot_ratio[0]))),
+                max(0.0, min(1.0, float(hotspot_ratio[1]))),
+            )
         if self.pointer.isNull():
             self.pointer = QPoint(self.width() // 2, self.height() // 2)
         self.update()
@@ -273,6 +331,12 @@ class PreviewPane(QWidget):
         if not self.follow:
             self.pointer = self.rect().center()
 
+    def previewTopLeft(self, pointer: QPoint) -> QPoint:
+        return QPoint(
+            round(pointer.x() - self.hotspotRatio[0] * max(0, self.pixmap.width() - 1)),
+            round(pointer.y() - self.hotspotRatio[1] * max(0, self.pixmap.height() - 1)),
+        )
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -282,11 +346,8 @@ class PreviewPane(QWidget):
         if self.pixmap.isNull():
             return
         pos = self.pointer if self.follow else self.rect().center()
-        x = int(pos.x() - self.pixmap.width() * 0.12)
-        y = int(pos.y() - self.pixmap.height() * 0.12)
-        x = max(10, min(x, self.width() - self.pixmap.width() - 10))
-        y = max(10, min(y, self.height() - self.pixmap.height() - 10))
-        painter.drawPixmap(x, y, self.pixmap)
+        top_left = self.previewTopLeft(pos)
+        painter.drawPixmap(top_left, self.pixmap)
 
 
 class HotspotCanvas(QWidget):
@@ -330,7 +391,7 @@ class HotspotCanvas(QWidget):
         pos = event.position().toPoint()
         x = max(target.left(), min(pos.x(), target.right()))
         y = max(target.top(), min(pos.y(), target.bottom()))
-        self.ratio = ((x - target.x()) / max(1, target.width()), (y - target.y()) / max(1, target.height()))
+        self.ratio = ((x - target.x()) / max(1, target.width() - 1), (y - target.y()) / max(1, target.height() - 1))
         self.ratioChanged.emit(self.ratio[0], self.ratio[1])
         self.update()
 
@@ -345,6 +406,11 @@ class HotspotDialog(QDialog):
             "QDialogButtonBox QPushButton { color: #0f172a; background: #ffffff; border: 1px solid #dbe4f0; border-radius: 6px; padding: 6px 12px; }"
         )
         self.ratio = ratio
+        try:
+            self.nativeRatio = backend.cursor_hotspot_ratio(path) if path and path.exists() else None
+        except Exception:
+            self.nativeRatio = None
+        self.nativeRatio = self.nativeRatio or role.hotspot_ratio
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(10)
@@ -357,6 +423,22 @@ class HotspotDialog(QDialog):
         self.canvas = HotspotCanvas(pixmap, ratio)
         self.canvas.ratioChanged.connect(self.onRatioChanged)
         layout.addWidget(self.canvas)
+        value_row = QHBoxLayout()
+        self.xValue = QDoubleSpinBox()
+        self.yValue = QDoubleSpinBox()
+        for label, box, value in (("X", self.xValue, ratio[0]), ("Y", self.yValue, ratio[1])):
+            box.setRange(0.0, 1.0)
+            box.setDecimals(3)
+            box.setSingleStep(0.01)
+            box.setPrefix(f"{label}  ")
+            box.setValue(value)
+            value_row.addWidget(box)
+        self.resetButton = PushButton("恢复文件原始焦点")
+        self.resetButton.clicked.connect(lambda: self.onRatioChanged(*self.nativeRatio))
+        value_row.addWidget(self.resetButton)
+        layout.addLayout(value_row)
+        self.xValue.valueChanged.connect(lambda value: self.onNumericChanged(value, self.yValue.value()))
+        self.yValue.valueChanged.connect(lambda value: self.onNumericChanged(self.xValue.value(), value))
         self.valueText = CaptionLabel("")
         self.valueText.setTextColor("#64748b", "#94a3b8")
         layout.addWidget(self.valueText)
@@ -371,7 +453,7 @@ class HotspotDialog(QDialog):
         try:
             if path and path.exists():
                 image = None
-                if path.suffix.lower() == ".ani":
+                if backend.cursor_is_animated(path):
                     frames = backend.ani_frame_paths(path)
                     if frames:
                         path = frames[0]
@@ -392,8 +474,17 @@ class HotspotDialog(QDialog):
         return QPixmap(str(role_icon_path(backend, role))).scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
     def onRatioChanged(self, x: float, y: float):
-        self.ratio = (x, y)
-        self.valueText.setText(f"焦点：X {x:.2f} / Y {y:.2f}")
+        self.ratio = (max(0.0, min(1.0, x)), max(0.0, min(1.0, y)))
+        for box, value in ((self.xValue, self.ratio[0]), (self.yValue, self.ratio[1])):
+            blocked = box.blockSignals(True)
+            box.setValue(value)
+            box.blockSignals(blocked)
+        self.canvas.ratio = self.ratio
+        self.canvas.update()
+        self.valueText.setText(f"焦点：X {self.ratio[0]:.2f} / Y {self.ratio[1]:.2f}")
+
+    def onNumericChanged(self, x: float, y: float) -> None:
+        self.onRatioChanged(float(x), float(y))
 
 
 class CursorPreviewWindow(QDialog):
@@ -401,8 +492,9 @@ class CursorPreviewWindow(QDialog):
         super().__init__(parent)
         self.backend = backend
         self.path = path
-        self.frames: list[QPixmap] = []
+        self.frames: list[tuple[QPixmap, int]] = []
         self.frameIndex = 0
+        self.animationStartedAt = 0.0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.nextFrame)
         self.setWindowTitle(f"{backend.APP_NAME} - 光标预览")
@@ -459,11 +551,14 @@ class CursorPreviewWindow(QDialog):
         self.kind.setText(f"类型：{path.suffix.lower()}  {'动' if badge == '动' else '静' if badge == '静' else ''}".strip())
         try:
             if path.suffix.lower() == ".ani":
-                frame_paths = self.backend.ani_frame_paths(path)[:36]
-                if frame_paths:
-                    self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(frame, (200, 200), 128), 200) for frame in frame_paths]
+                frame_steps = self.backend.ani_playback_steps(path)
+                if frame_steps:
+                    self.frames = [
+                        (pixmap_from_image(self.backend.cursor_preview_image_sized(frame, (200, 200), 128), 200), duration)
+                        for frame, duration in frame_steps
+                    ]
                 else:
-                    self.frames = [pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200)]
+                    self.frames = [(pixmap_from_image(self.backend.cursor_preview_image_sized(path, (200, 200), 128), 200), 90)]
             else:
                 if path.suffix.lower() == ".cur":
                     image = self.backend.render_cursor_with_windows(path, 200)
@@ -472,12 +567,13 @@ class CursorPreviewWindow(QDialog):
                     image = fit_alpha_to_canvas(image, 200, 20)
                 else:
                     image = self.backend.cursor_preview_image_sized(path, (200, 200), 128)
-                self.frames = [pixmap_from_image(image, 200)]
+                self.frames = [(pixmap_from_image(image, 200), 0)]
             if not self.frames:
                 raise RuntimeError("没有生成可用预览。")
-            self.preview.setPixmap(self.frames[0])
+            self.preview.setPixmap(self.frames[0][0])
             if len(self.frames) > 1:
-                self.timer.start(90)
+                self.animationStartedAt = time.monotonic()
+                self.nextFrame()
             self.message.setText("")
             self.message.setVisible(False)
         except Exception as exc:
@@ -489,26 +585,43 @@ class CursorPreviewWindow(QDialog):
     def nextFrame(self) -> None:
         if not self.frames:
             return
-        self.preview.setPixmap(self.frames[self.frameIndex % len(self.frames)])
-        self.frameIndex += 1
+        total = sum(frame[1] for frame in self.frames)
+        position = int((time.monotonic() - self.animationStartedAt) * 1000) % max(1, total)
+        elapsed = 0
+        selected_index = 0
+        next_delay = self.frames[0][1]
+        for index, (_pixmap, duration) in enumerate(self.frames):
+            if position < elapsed + duration:
+                selected_index = index
+                next_delay = elapsed + duration - position
+                break
+            elapsed += duration
+        self.preview.setPixmap(self.frames[selected_index][0])
+        self.frameIndex = selected_index
+        self.timer.start(max(1, next_delay))
 
 
 class CursorRow(QWidget):
     hovered = Signal(str)
+    selected = Signal(str)
     picked = Signal(str)
     dropped = Signal(str, object)
     previewClicked = Signal(str)
     removeRequested = Signal(str)
+    navigationRequested = Signal(str, int)
 
     def __init__(self, backend, role, index: int = 0, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.role = role
         self.path: Path | None = None
+        self._selected = False
         self.setAcceptDrops(True)
-        self.setMinimumHeight(84)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(f"鼠标角色：{role.label}")
+        self.setMinimumHeight(92)
         self.setObjectName("cursorRow")
-        self.setStyleSheet("#cursorRow { background: #ffffff; border: none; border-radius: 8px; } #cursorRow:hover { background: #f4fbff; }")
+        self.applySelectionStyle()
 
         layout = QGridLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -525,34 +638,25 @@ class CursorRow(QWidget):
         preview_layout.setSpacing(0)
         self.preview = CursorPreview(66)
         self.preview.setStyleSheet("border-radius: 8px; background: #ffffff;")
-        self.preview.mousePressEvent = lambda _event: self.previewClicked.emit(self.role.reg_name)
-        self.previewFrame.mousePressEvent = lambda _event: self.previewClicked.emit(self.role.reg_name)
-        self.removeButton = QPushButton("×")
-        self.removeButton.setFixedSize(22, 22)
-        self.removeButton.setCursor(Qt.PointingHandCursor)
-        self.removeButton.setToolTip("移回替换资源池")
-        self.removeButton.setStyleSheet(
-            "QPushButton { background: #ef4444; color: white; border: 2px solid white; border-radius: 11px; "
-            "font-weight: 700; } QPushButton:hover { background: #dc2626; }"
-        )
-        self.removeButton.hide()
-        self.removeButton.clicked.connect(lambda _checked=False: self.removeRequested.emit(self.role.reg_name))
+        self.preview.mousePressEvent = self.selectFromMouse
+        self.previewFrame.mousePressEvent = self.selectFromMouse
         preview_layout.addWidget(self.preview, 0, 0)
-        preview_layout.addWidget(self.removeButton, 0, 0, Qt.AlignTop | Qt.AlignRight)
         self.name = StrongBodyLabel(role.label)
+        self.name.setWordWrap(True)
         self.kindChip = QLabel()
         style_kind_chip(self.kindChip, "")
         self.tip = CaptionLabel(role.tip)
         self.tip.setTextColor("#64748b", "#94a3b8")
+        self.tip.hide()
 
         text_box = QWidget()
         text_box.setObjectName("roleText")
         text_box.setCursor(Qt.PointingHandCursor)
-        text_box.mousePressEvent = lambda _event: self.picked.emit(self.role.reg_name)
-        text_box.setStyleSheet("#roleText { background: #f8fbff; border-radius: 8px; } #roleText:hover { background: #eef7ff; }")
+        text_box.mousePressEvent = self.selectFromMouse
+        text_box.setStyleSheet("#roleText { background: transparent; border-radius: 8px; }")
         text_layout = QVBoxLayout(text_box)
-        text_layout.setContentsMargins(10, 8, 10, 8)
-        text_layout.setSpacing(2)
+        text_layout.setContentsMargins(8, 4, 4, 4)
+        text_layout.setSpacing(5)
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
@@ -562,13 +666,40 @@ class CursorRow(QWidget):
         text_layout.addLayout(title_row)
         text_layout.addWidget(self.tip)
 
+        tools = QHBoxLayout()
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(6)
+        self.fileButton = ToolButton()
+        self.fileButton.setIcon(FIF.FOLDER_ADD)
+        self.fileButton.setFixedSize(32, 32)
+        self.fileButton.setToolTip("选择鼠标指针文件")
+        self.fileButton.setAccessibleName(f"为{role.label}选择文件")
+        self.hotspotButton = ToolButton()
+        self.hotspotButton.setIcon(FIF.ASTERISK)
+        self.hotspotButton.setFixedSize(32, 32)
+        self.hotspotButton.setToolTip("设置鼠标焦点")
+        self.hotspotButton.setAccessibleName(f"设置{role.label}焦点")
+        self.removeButton = ToolButton()
+        self.removeButton.setIcon(FIF.REMOVE_FROM)
+        self.removeButton.setFixedSize(32, 32)
+        self.removeButton.setToolTip("移回替换资源池")
+        self.removeButton.setAccessibleName(f"将{role.label}移回替换资源池")
+        self.hotspotButton.setEnabled(False)
+        self.removeButton.setEnabled(False)
+        self.fileButton.clicked.connect(lambda _checked=False: self.picked.emit(self.role.reg_name))
+        self.hotspotButton.clicked.connect(lambda _checked=False: self.previewClicked.emit(self.role.reg_name))
+        self.removeButton.clicked.connect(lambda _checked=False: self.removeRequested.emit(self.role.reg_name))
+        tools.addWidget(self.fileButton)
+        tools.addWidget(self.hotspotButton)
+        tools.addWidget(self.removeButton)
+        tools.addStretch(1)
+        text_layout.addLayout(tools)
+
         layout.addWidget(self.previewFrame, 0, 0, 2, 1)
         layout.addWidget(text_box, 0, 1, 2, 1)
 
     def enterEvent(self, event) -> None:
-        self.hovered.emit(self.role.reg_name)
         self.setPreviewHover(True)
-        self.wobblePreview()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -576,27 +707,56 @@ class CursorRow(QWidget):
         super().leaveEvent(event)
 
     def setPreviewHover(self, active: bool) -> None:
-        if active and self.path:
-            self.removeButton.show()
-        else:
-            self.removeButton.hide()
-        border = "#2563eb" if active else "transparent"
+        border = "#2563eb" if active or self._selected else "transparent"
         background = "#f8fbff" if active else "#ffffff"
         self.previewFrame.setStyleSheet(
-            f"#previewFrame {{ border: 1px dashed {border}; border-radius: 10px; background: {background}; }}"
+            f"#previewFrame {{ border: 1px solid {border}; border-radius: 10px; background: {background}; }}"
         )
 
-    def wobblePreview(self) -> None:
-        start = self.previewFrame.pos()
-        self.previewFrame.move(start.x() + 2, start.y())
-        QTimer.singleShot(70, lambda: self.previewFrame.move(start.x() - 2, start.y()))
-        QTimer.singleShot(140, lambda: self.previewFrame.move(start))
+    def applySelectionStyle(self) -> None:
+        border = "#2563eb" if self._selected else "transparent"
+        background = "#f4f9ff" if self._selected else "#ffffff"
+        self.setStyleSheet(
+            f"#cursorRow {{ background: {background}; border: 1px solid {border}; border-radius: 8px; }} "
+            "#cursorRow:hover { background: #f4fbff; } "
+            "#cursorRow:focus { border: 2px solid #60a5fa; }"
+        )
+
+    def setSelected(self, selected: bool) -> None:
+        self._selected = bool(selected)
+        self.applySelectionStyle()
+        self.setPreviewHover(False)
+
+    def selectFromMouse(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            self.selected.emit(self.role.reg_name)
+            event.accept()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            self.selected.emit(self.role.reg_name)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in {Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space}:
+            self.selected.emit(self.role.reg_name)
+            event.accept()
+            return
+        if event.key() in {Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down}:
+            self.navigationRequested.emit(self.role.reg_name, int(event.key()))
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def setPath(self, path: Path | None) -> None:
         self.path = path
         self.setToolTip(str(path) if path else "")
         self.preview.setPath(self.backend, path, role=self.role)
         style_kind_chip(self.kindChip, cursor_kind_badge(path))
+        self.hotspotButton.setEnabled(bool(path))
+        self.removeButton.setEnabled(bool(path))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():

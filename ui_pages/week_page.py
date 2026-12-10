@@ -29,7 +29,6 @@ class WeekPage(QWidget):
         layout.setSpacing(14)
         layout.addWidget(SubtitleLabel("星期切换"))
         layout.addWidget(CaptionLabel("根据星期自动应用对应方案。留空则当天不切换。"))
-        values = ["", "随机方案"] + self.scheme_page.schemeNames()
         for index, day in enumerate(self.weekdays):
             card = CardWidget()
             row = QHBoxLayout(card)
@@ -38,8 +37,7 @@ class WeekPage(QWidget):
             row.addStretch(1)
             combo = ComboBox()
             combo.setMinimumWidth(260)
-            for value in values:
-                combo.addItem(value, self.backend.RANDOM_SCHEME_VALUE if value == "随机方案" else None)
+            self.fillSchemeCombo(combo)
             row.addWidget(combo)
             layout.addWidget(card)
             self.combos[str(index)] = combo
@@ -54,25 +52,39 @@ class WeekPage(QWidget):
             _items, week_items = self.backend.load_schedule_state()
             for day, combo in self.combos.items():
                 value = week_items.get(day, "")
-                combo.setCurrentText("随机方案" if value == self.backend.RANDOM_SCHEME_VALUE else value)
+                self.setSchemeValue(combo, value)
         except Exception:
             pass
 
     def refreshSchemes(self):
-        values = ["", "随机方案"] + self.scheme_page.schemeNames()
         for combo in self.combos.values():
-            current = combo.currentText()
+            current = self.currentSchemeValue(combo)
             combo.clear()
-            for value in values:
-                combo.addItem(value, self.backend.RANDOM_SCHEME_VALUE if value == "随机方案" else None)
-            if current in values:
-                combo.setCurrentText(current)
+            self.fillSchemeCombo(combo)
+            self.setSchemeValue(combo, current)
+
+    def fillSchemeCombo(self, combo: ComboBox) -> None:
+        combo.addItem("", "")
+        combo.addItem("随机方案", self.backend.RANDOM_SCHEME_VALUE)
+        for key in self.scheme_page.schemeNames():
+            combo.addItem(self.scheme_page.schemeDisplayName(key), key)
+
+    def currentSchemeValue(self, combo: ComboBox) -> str:
+        data = combo.currentData()
+        return str(data or "").strip()
+
+    def setSchemeValue(self, combo: ComboBox, value: str) -> None:
+        for index in range(combo.count()):
+            if str(combo.itemData(index) or "") == str(value or ""):
+                combo.setCurrentIndex(index)
+                return
+        combo.setCurrentIndex(0)
 
     def save(self):
         try:
             week_items = {}
             for day, combo in self.combos.items():
-                value = str(combo.currentData()) if combo.currentData() else combo.currentText().strip()
+                value = self.currentSchemeValue(combo)
                 if value:
                     week_items[day] = value
             self.backend.WEEK_SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -84,10 +96,7 @@ class WeekPage(QWidget):
                 scheme = self.backend.pick_scheduled_scheme(scheme, "随机", 0)
             if scheme:
                 self.backend.apply_library_scheme(scheme)
-                self.scheme_page.schemeBox.setCurrentText(scheme)
-                self.scheme_page.loadScheme(scheme)
             InfoBar.success(title="已应用", content="星期切换已保存并开启后台自启动", orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=2500, parent=self.window())
         except Exception as exc:
             self.backend.log_error("Fluent 星期切换保存失败", exc)
             InfoBar.error(title="保存失败", content=str(exc), orient=Qt.Horizontal, position=InfoBarPosition.TOP_RIGHT, duration=5000, parent=self.window())
-

@@ -28,7 +28,7 @@ from qfluentwidgets import (
     setThemeColor,
 )
 
-from ui_pages.common import DeferredPage
+from ui_pages.common import DeferredPage, SchemeLibraryEvents, SchemeLibraryWatcher
 from ui_pages.i18n import apply_widget_language, set_translated_text, tr_text, ui_english_enabled
 from ui_pages.io_helpers import (
     existing_directory,
@@ -40,6 +40,7 @@ from ui_pages.io_helpers import (
     save_file_name,
 )
 from ui_pages.popup_style import apply_popup_layer_style, style_popup_menu
+from ui_pages.preview_controller import PreviewController
 from ui_pages.resource_page import ResourcePage
 from ui_pages.scheme_page import SchemePage
 from ui_pages.scheme_widgets import (
@@ -68,15 +69,19 @@ def close_runtime_mode(has_automation: bool, close_to_tray: bool, hide_taskbar_i
 class GuiCommandBridge(QObject):
     showRequested = Signal()
     importInfRequested = Signal(str)
+    libraryChanged = Signal(str)
 
 
 class MousePointerFluentWindow(FluentWindow):
     updateInfoReady = Signal(object)
+    scheduledApplyFinished = Signal(object)
 
     def __init__(self, backend, start_hidden: bool = False):
         super().__init__()
         self.backend = backend
         self.exiting = False
+        self.forceExitRequested = False
+        self.saveCloseStartedAt = 0.0
         self.start_hidden = start_hidden
         self.trayIcon: QSystemTrayIcon | None = None
         self.commandSocket = None
@@ -84,6 +89,9 @@ class MousePointerFluentWindow(FluentWindow):
         self.lastScheduleKey = ""
         self.lastTimerAt = 0.0
         self.timerScheduleIndex = 0
+        self._scheduledApplyRunning = False
+        self._scheduledRetryAt = 0.0
+        self.scheduledApplyFinished.connect(self.finishScheduledApply)
         self.availableUpdateInfo: dict | None = None
         self.updateBadge = None
         self.updateCheckStarted = False
@@ -112,9 +120,17 @@ class MousePointerFluentWindow(FluentWindow):
         except Exception:
             pass
 
+        self.schemeLibraryEvents = SchemeLibraryEvents(self)
+        self.schemeLibraryWatcher = SchemeLibraryWatcher(lambda: backend.SCHEME_LIBRARY, self)
+        self.previewController = PreviewController(self)
+        app = QApplication.instance()
+        if app:
+            app.aboutToQuit.connect(self.previewController.close)
         self.schemePage = SchemePage(
             backend,
             self,
+            library_events=self.schemeLibraryEvents,
+            preview_controller=self.previewController,
             open_path=open_path_no_console,
             open_url=open_url_no_console,
             open_file_name=open_file_name,
@@ -130,6 +146,8 @@ class MousePointerFluentWindow(FluentWindow):
             backend,
             self.schemePage,
             self,
+            library_events=self.schemeLibraryEvents,
+            preview_controller=self.previewController,
             drop_area_cls=DropArea,
             cursor_preview_cls=CursorPreview,
             open_file_names=open_file_names,
@@ -140,6 +158,9 @@ class MousePointerFluentWindow(FluentWindow):
         )
         self.switchPage = DeferredPage(self.buildSwitchPage, self)
         self.settingsPage = DeferredPage(self.buildSettingsPage, self)
+        self.schemeLibraryEvents.changed.connect(self.onSchemeLibraryChanged)
+        self.schemeLibraryEvents.changed.connect(self.schemeLibraryWatcher.acceptCurrentState)
+        self.schemeLibraryWatcher.changed.connect(self.onExternalFilesystemChange)
 
         self.schemePage.setObjectName("schemePage")
         self.resourcePage.setObjectName("resourcePage")
@@ -322,11 +343,35 @@ class MousePointerFluentWindow(FluentWindow):
         self.refreshTrayMenu()
 
     def applyScheduledScheme(self, scheme: str, *, last_key: str | None = None, timer_applied: bool = False):
-        if not scheme:
+        if not scheme or self._scheduledApplyRunning or self.schemePage.taskRunning:
             return
-        self.backend.apply_library_scheme(scheme)
-        self.schemePage.schemeBox.setCurrentText(scheme)
-        self.schemePage.loadScheme(scheme)
+        self.schemePage.invalidateLiveSizeRequests()
+        self._scheduledApplyRunning = True
+
+        def work():
+            error = ""
+            try:
+                self.backend.apply_library_scheme(scheme)
+            except Exception as exc:
+                error = str(exc)
+                self.backend.log_error("Fluent 后台切换失败", exc)
+            self.scheduledApplyFinished.emit((error, last_key, timer_applied))
+
+        threading.Thread(target=work, name="scheduled-cursor-apply", daemon=False).start()
+
+    def finishScheduledApply(self, result) -> None:
+        error, last_key, timer_applied = result
+        self._scheduledApplyRunning = False
+        if error:
+            self._scheduledRetryAt = time.monotonic() + 5
+            self.schemePage.showWarn("自动切换失败", str(error))
+        else:
+            self._scheduledRetryAt = 0.0
+            if last_key is not None:
+                self.lastScheduleKey = last_key
+            if timer_applied:
+                self.lastTimerAt = time.monotonic()
+                self.timerScheduleIndex += 1
         self.refreshRuntimeStatus()
 
     def createTrayIcon(self):
@@ -422,6 +467,8 @@ class MousePointerFluentWindow(FluentWindow):
                         bridge.showRequested.emit()
                     elif payload.get("command") == "import_inf":
                         bridge.importInfRequested.emit(str(payload.get("path") or ""))
+                    elif payload.get("command") == "library_changed":
+                        bridge.libraryChanged.emit(str(payload.get("path") or ""))
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -442,12 +489,12 @@ class MousePointerFluentWindow(FluentWindow):
         self.hide()
 
     def exitFromTray(self):
-        self.exiting = True
-        if self.trayIcon:
-            self.trayIcon.hide()
-        QApplication.quit()
+        self.forceExitRequested = True
+        self.close()
 
     def checkScheduledSwitch(self):
+        if self._scheduledApplyRunning or self.schemePage.taskRunning or time.monotonic() < self._scheduledRetryAt:
+            return
         try:
             schedule_items, week_items = self.scheduleStateCache.load()
             if not schedule_items and not week_items:
@@ -460,6 +507,8 @@ class MousePointerFluentWindow(FluentWindow):
             if self.scheduleTimer.interval() != target_interval:
                 self.scheduleTimer.setInterval(target_interval)
             for item in schedule_items:
+                if self._scheduledApplyRunning:
+                    return
                 if item.get("mode") == "input":
                     state = self.backend.current_input_state()
                     scheme = item.get(f"{state}_scheme", "")
@@ -468,14 +517,11 @@ class MousePointerFluentWindow(FluentWindow):
                         picked = self.backend.resolve_input_switch_scheme(item, state)
                         if picked:
                             self.applyScheduledScheme(picked, last_key=key)
-                        self.lastScheduleKey = key
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if __import__("time").time() - self.lastTimerAt >= interval:
+                    if time.monotonic() - self.lastTimerAt >= interval:
                         scheme = self.backend.pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), self.timerScheduleIndex, item.get("selected_schemes"))
-                        self.timerScheduleIndex += 1
-                        self.lastTimerAt = __import__("time").time()
                         if scheme:
                             self.applyScheduledScheme(scheme, timer_applied=True)
                     continue
@@ -485,21 +531,34 @@ class MousePointerFluentWindow(FluentWindow):
                     picked = self.backend.pick_scheduled_scheme(scheme, item.get("order", "顺序"), 0)
                     if picked:
                         self.applyScheduledScheme(picked, last_key=key)
-                    self.lastScheduleKey = key
                     return
+            if self._scheduledApplyRunning:
+                return
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != self.lastScheduleKey:
-                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else scheme
+                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else self.backend.pick_scheduled_scheme(scheme)
                 if picked:
                     self.applyScheduledScheme(picked, last_key=key)
-                self.lastScheduleKey = key
         except Exception as exc:
             self.backend.log_error("Fluent 后台切换失败", exc)
 
     def refreshScheduleRuntime(self) -> None:
         self.scheduleStateCache.load(force=True)
         self.checkScheduledSwitch()
+
+    def onSchemeLibraryChanged(self, change) -> None:
+        page = self.switchPage.content
+        if page is not None:
+            page.onLibraryChanged(change)
+
+    def onExternalLibraryChanged(self, key: str) -> None:
+        self.schemePage.refreshSchemeIndex()
+        self.schemeLibraryEvents.publish("installed", key)
+
+    def onExternalFilesystemChange(self, change) -> None:
+        self.schemePage.refreshSchemeIndex()
+        self.schemeLibraryEvents.changed.emit(change)
 
     def closeEvent(self, event):
         if self.exiting:
@@ -509,7 +568,7 @@ class MousePointerFluentWindow(FluentWindow):
             schedule_items, week_items = self.scheduleStateCache.load(force=True)
             has_automation = bool(schedule_items or week_items)
             close_to_tray = self.backend.close_to_tray_enabled()
-            mode = close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
+            mode = "exit" if getattr(self, "forceExitRequested", False) is True else close_runtime_mode(has_automation, close_to_tray, self.backend.hide_taskbar_icon_enabled())
             if mode == "tray":
                 self.createTrayIcon()
                 self.hide()
@@ -523,7 +582,55 @@ class MousePointerFluentWindow(FluentWindow):
                     )
                 event.ignore()
                 return
-            elif mode == "background":
+            if self.schemePage.hasPendingEditorSave():
+                self.schemePage.startPendingEditorSave()
+                self.schemePage.status.setText("正在完成最后一次保存...")
+                if not self.saveCloseStartedAt:
+                    self.saveCloseStartedAt = time.monotonic()
+                elif time.monotonic() - self.saveCloseStartedAt >= 5.0:
+                    message = QMessageBox(self)
+                    message.setIcon(QMessageBox.Warning)
+                    message.setWindowTitle("仍在保存方案")
+                    message.setText("方案保存已超过 5 秒，程序尚未退出。")
+                    message.setInformativeText("可以继续等待，或取消本次退出返回程序检查状态。")
+                    message.setStandardButtons(QMessageBox.Retry | QMessageBox.Cancel)
+                    if message.exec() == QMessageBox.Cancel:
+                        self.forceExitRequested = False
+                        self.saveCloseStartedAt = 0.0
+                        self.show()
+                        event.ignore()
+                        return
+                    self.saveCloseStartedAt = time.monotonic()
+                event.ignore()
+                QTimer.singleShot(50, self.close)
+                return
+            if self.schemePage.hasFailedEditorSave():
+                message = QMessageBox(self)
+                message.setIcon(QMessageBox.Critical)
+                message.setWindowTitle("方案修改尚未保存")
+                message.setText("至少一个方案保存失败，直接退出会丢失这些未落盘修改。")
+                message.setInformativeText("选择“重试”再次保存；选择“取消”返回程序；只有明确选择“放弃”才退出。")
+                message.setStandardButtons(QMessageBox.Retry | QMessageBox.Cancel | QMessageBox.Discard)
+                choice = message.exec()
+                if choice == QMessageBox.Retry:
+                    self.schemePage.retryFailedEditorSaves()
+                    self.saveCloseStartedAt = time.monotonic()
+                    event.ignore()
+                    QTimer.singleShot(50, self.close)
+                    return
+                if choice != QMessageBox.Discard:
+                    self.forceExitRequested = False
+                    self.saveCloseStartedAt = 0.0
+                    self.show()
+                    event.ignore()
+                    return
+            self.scheduleTimer.stop()
+            self.schemePage.invalidateLiveSizeRequests()
+            if self._scheduledApplyRunning or self.schemePage.taskRunning or self.schemePage.hasPendingCursorSize():
+                event.ignore()
+                QTimer.singleShot(50, self.close)
+                return
+            if mode == "background":
                 self.backend.start_background_process()
             if self.trayIcon:
                 self.trayIcon.hide()
@@ -630,12 +737,12 @@ class LightweightTrayApp(QObject):
                     continue
                 if item.get("mode") == "timer":
                     interval = max(1, int(item.get("interval_seconds") or 0))
-                    if time.time() - self.lastTimerAt >= interval:
+                    if time.monotonic() - self.lastTimerAt >= interval:
                         scheme = self.backend.pick_scheduled_scheme(item.get("scheme", ""), item.get("order", "顺序"), self.timerScheduleIndex, item.get("selected_schemes"))
-                        self.timerScheduleIndex += 1
-                        self.lastTimerAt = time.time()
                         if scheme:
                             self.backend.apply_library_scheme(scheme)
+                            self.timerScheduleIndex += 1
+                            self.lastTimerAt = time.monotonic()
                             self.refreshMenu()
                     continue
                 scheme = item.get("scheme", "")
@@ -650,7 +757,7 @@ class LightweightTrayApp(QObject):
             scheme = week_items.get(str(now.weekday()))
             key = f"{now:%Y-%m-%d}|week|{scheme}"
             if scheme and key != self.lastScheduleKey:
-                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else scheme
+                picked = self.backend.pick_scheduled_scheme(scheme, "随机", 0) if scheme == self.backend.RANDOM_SCHEME_VALUE else self.backend.pick_scheduled_scheme(scheme)
                 if picked:
                     self.backend.apply_library_scheme(picked)
                     self.refreshMenu()
@@ -705,6 +812,7 @@ def run_app(backend, start_hidden: bool = False, import_inf_path: Path | None = 
     window.commandBridge = bridge
     bridge.showRequested.connect(window.openFromTray)
     bridge.importInfRequested.connect(window.importInfPath)
+    bridge.libraryChanged.connect(window.onExternalLibraryChanged)
     window.startCommandServer(bridge)
 
     def cleanup():

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 import zipfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
+
+from .cursor_codec import CursorFormatError, parse_ani, parse_cur_entries
 
 
 MAX_IMPORT_FILES = 3000
@@ -21,6 +24,22 @@ DOCUMENT_RESOURCE_EXTS = {
 }
 IMAGE_RESOURCE_MAX_BYTES = 1 * 1024 * 1024
 CURSOR_RESOURCE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def resource_content_fingerprint(paths: Iterable[Path]) -> str:
+    hashes = []
+    for path in paths:
+        path = Path(path)
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+        hashes.append(digest.hexdigest())
+    if not hashes:
+        return ""
+    return hashlib.sha256("\n".join(sorted(hashes)).encode("ascii")).hexdigest()
 
 
 def path_is_safe_relative(name: str) -> bool:
@@ -171,6 +190,44 @@ def resource_filter_reason(path: Path) -> str:
     return ""
 
 
+def _cur_content_reason(data: bytes) -> str:
+    try:
+        parse_cur_entries(data)
+        return ""
+    except CursorFormatError as exc:
+        return str(exc)
+
+
+def _ani_content_reason(data: bytes) -> str:
+    try:
+        parse_ani(data)
+        return ""
+    except CursorFormatError as exc:
+        return str(exc)
+
+
+def replacement_resource_content_reason(path: Path) -> str:
+    """Validate resource bytes before an editor replacement mutates its state."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix in CURSOR_RESOURCE_EXTS:
+            data = path.read_bytes()
+            if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
+                return _ani_content_reason(data)
+            if len(data) >= 6 and data[:4] == b"\x00\x00\x02\x00":
+                return _cur_content_reason(data)
+            return f"{suffix[1:].upper()} 文件头无效"
+        if suffix in IMAGE_RESOURCE_EXTS:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                image.verify()
+            return ""
+    except Exception as exc:
+        return f"文件内容无法读取：{exc}"
+    return "不支持的资源格式"
+
+
 def extract_import_package(
     source: Path,
     *,
@@ -245,4 +302,3 @@ def extract_import_package(
     if result.returncode == 0:
         return target
     raise RuntimeError(f"无法解压 {source.name}。该文件可能不是可读取的压缩包，或 EXE 不是自解压格式。")
-

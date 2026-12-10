@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+$env:MOUSEPOINTER_STARTUP_DIAGNOSTICS = "1"
 
 function Join-Chars {
     param([int[]]$Codes)

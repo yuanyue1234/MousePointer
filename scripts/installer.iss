@@ -59,6 +59,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "{#SourceExeName}"; Flags:
 [InstallDelete]
 Type: files; Name: "{app}\卸载鼠标指针配置管理器.exe"
 
+[UninstallDelete]
+Type: dirifempty; Name: "{app}"
+
 [Icons]
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\卸载 {#AppName}"; Filename: "{uninstallexe}"
@@ -72,7 +75,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppEx
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "--installed-first-run"; Description: "启动 {#AppName}"; Flags: postinstall nowait skipifsilent
-Filename: "{app}\{#AppExeName}"; Parameters: "--installed-first-run"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{app}\{#AppExeName}"; Parameters: "--prepare-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "PrepareMousePointerUninstall"

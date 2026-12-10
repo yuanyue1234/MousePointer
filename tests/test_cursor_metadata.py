@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import os
+import io
 import json
+import struct
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -14,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cursor_core import switching as core_switching
 from cursor_core import windows as core_windows
+from cursor_core.cursor_codec import parse_ani as parse_ani_bytes, parse_cur_entries
 from cursor_core.cursors import cursor_kind_summary_text as core_cursor_kind_summary_text
 from cursor_core.exporter import write_cursor_inf as core_write_cursor_inf
 from cursor_core.exporter import write_zip_from_directory as core_write_zip_from_directory
@@ -25,13 +30,15 @@ DEPENDENCY_SKIP_REASON = ""
 try:
     from PIL import Image
     import main as backend
-    from PySide6.QtWidgets import QApplication, QGridLayout, QWidget
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QApplication, QGridLayout, QListView, QWidget
     from fluent_ui import MousePointerFluentWindow, SchemePage, close_runtime_mode, cursor_kind_badge, cursor_kind_summary, cursor_kind_summary_text, resource_filter_reason
     from cursor_preview_light import cursor_kind as light_cursor_kind
     from cursor_preview_light import file_cache_key
-    from ui_pages.common import DeferredPage
+    from ui_pages.common import DeferredPage, SchemeLibraryWatcher
     from ui_pages.resource_page import ResourcePage
-    from ui_pages.scheme_widgets import CursorPreview, DropArea
+    from ui_pages.scheme_widgets import CursorPreview, DropArea, PreviewPane
     from ui_pages.switch_page import SwitchPage
 except ModuleNotFoundError as exc:
     if exc.name not in {"PIL", "PySide6", "qfluentwidgets"}:
@@ -40,7 +47,47 @@ except ModuleNotFoundError as exc:
     cursor_kind_badge = cursor_kind_summary = cursor_kind_summary_text = light_cursor_kind = file_cache_key = None
 
 
+def wait_for_editor_save(page, timeout: float = 5.0) -> None:
+    page.startPendingEditorSave()
+    deadline = time.monotonic() + timeout
+    while page.hasPendingEditorSave() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    QApplication.processEvents()
+    if page.hasPendingEditorSave():
+        raise TimeoutError("编辑器保存队列未在测试时限内完成")
+
+
 class CursorCorePureTests(unittest.TestCase):
+    def test_switching_excludes_resource_only_and_stale_scheme_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mapped = root / "Mapped"
+            mapped.mkdir()
+            (mapped / "arrow.cur").write_bytes(b"cursor")
+            (mapped / "scheme.json").write_text(
+                json.dumps({"name": "Mapped", "files": {"Arrow": "arrow.cur"}}),
+                encoding="utf-8",
+            )
+            resource_only = root / "Resources"
+            resource_only.mkdir()
+            (resource_only / "extra.cur").write_bytes(b"cursor")
+            (resource_only / "scheme.json").write_text(
+                json.dumps({"name": "Resources", "files": {}, "extras": ["extra.cur"], "resource_only": True}),
+                encoding="utf-8",
+            )
+
+            names = core_switching.available_scheme_names(root, lambda _path: 0)
+            self.assertEqual(names, ["Mapped"])
+            self.assertEqual(
+                core_switching.pick_scheduled_scheme(
+                    "Deleted",
+                    all_names=names,
+                    schedule_file=root / "schedule.json",
+                ),
+                "",
+            )
+
     def test_installed_application_registration_writes_windows_uninstall_and_app_paths(self) -> None:
         created: list[str] = []
 
@@ -345,15 +392,409 @@ HKCU,"Control Panel\\Cursors",Arrow,0x00020000,"%10%\\Cursors\\installed.cur"
 
 @unittest.skipIf(bool(DEPENDENCY_SKIP_REASON), DEPENDENCY_SKIP_REASON)
 class CursorMetadataTests(unittest.TestCase):
+    def test_fresh_profile_does_not_claim_cursor_file_associations(self) -> None:
+        with mock.patch.object(backend, "load_settings", return_value={}):
+            self.assertFalse(backend.file_association_enabled())
+            self.assertFalse(backend.inf_file_association_enabled())
+        with mock.patch.object(backend, "load_settings", return_value={backend.CURSOR_FILE_ASSOCIATION_KEY: "1"}):
+            self.assertTrue(backend.file_association_enabled())
+
+    def test_startup_diagnostics_are_opt_in_and_never_use_the_error_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_data = Path(tmp)
+            diagnostics = app_data / "startup-diagnostics.md"
+            error_log = app_data / "errors.md"
+            with (
+                mock.patch.object(backend, "APP_DATA", app_data),
+                mock.patch.object(backend, "ERROR_LOG", error_log),
+                mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("MOUSEPOINTER_STARTUP_DIAGNOSTICS", None)
+                backend.startup_timing_reset()
+                backend.startup_timing_mark("startup.test")
+                backend.startup_timing_flush()
+                self.assertFalse(diagnostics.exists())
+                self.assertFalse(error_log.exists())
+
+                os.environ["MOUSEPOINTER_STARTUP_DIAGNOSTICS"] = "1"
+                backend.startup_timing_flush()
+
+            self.assertIn("startup.test", diagnostics.read_text(encoding="utf-8"))
+            self.assertFalse(error_log.exists())
+
+    def test_library_watcher_reconnects_after_atomic_manifest_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            library = Path(tmp) / "schemes"
+            scheme = library / "watched"
+            scheme.mkdir(parents=True)
+            manifest = scheme / "scheme.json"
+            manifest.write_text(json.dumps({"name": "One", "files": {}}), encoding="utf-8")
+            watcher = SchemeLibraryWatcher(lambda: library)
+            changes = []
+            watcher.changed.connect(changes.append)
+
+            def wait_for_count(count: int) -> None:
+                deadline = time.monotonic() + 3.0
+                while len(changes) < count and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(changes), count)
+
+            backend.write_json_atomic(manifest, {"name": "Two", "files": {}})
+            wait_for_count(1)
+            self.assertEqual(changes[-1].names, ("watched",))
+
+            backend.write_json_atomic(manifest, {"name": "Three", "files": {}})
+            wait_for_count(2)
+            self.assertEqual(changes[-1].names, ("watched",))
+            watcher.deleteLater()
+
+    def test_external_package_notification_refreshes_index_without_loading_editor(self) -> None:
+        window = mock.Mock()
+
+        MousePointerFluentWindow.onExternalLibraryChanged(window, "installed-key")
+
+        window.schemePage.refreshSchemeIndex.assert_called_once_with()
+        window.schemePage.loadScheme.assert_not_called()
+        window.schemeLibraryEvents.publish.assert_called_once_with("installed", "installed-key")
+
+    def test_legacy_import_scan_skips_existing_content_before_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            root = Path(tmp)
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(root / "storage")
+            existing = backend.SCHEME_LIBRARY / "existing"
+            existing.mkdir(parents=True)
+            (existing / "arrow.cur").write_bytes(b"same cursor")
+            backend.write_json_atomic(existing / "scheme.json", {
+                "name": "Existing",
+                "files": {"Arrow": "arrow.cur"},
+            })
+            legacy = root / "MouseCursorThemes"
+            duplicate = legacy / "duplicate"
+            unique = legacy / "unique"
+            duplicate.mkdir(parents=True)
+            unique.mkdir(parents=True)
+            (duplicate / "renamed.cur").write_bytes(b"same cursor")
+            (unique / "arrow.cur").write_bytes(b"new cursor")
+            page = SchemePage(backend)
+            try:
+                candidates, duplicates = page.legacyImportCandidates(legacy)
+                self.assertEqual(candidates, [unique])
+                self.assertEqual(duplicates, [duplicate])
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_automatic_apply_does_not_replace_the_scheme_being_edited(self) -> None:
+        window = mock.Mock()
+        window._scheduledApplyRunning = False
+        window.schemePage.taskRunning = False
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        caller = threading.get_ident()
+        workers = []
+
+        def apply(_scheme):
+            workers.append(threading.get_ident())
+            started.set()
+            release.wait(2)
+
+        window.backend.apply_library_scheme.side_effect = apply
+        window.scheduledApplyFinished.emit.side_effect = lambda _error: finished.set()
+
+        MousePointerFluentWindow.applyScheduledScheme(window, "Scheduled")
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertTrue(window._scheduledApplyRunning)
+            window.refreshRuntimeStatus.assert_not_called()
+            MousePointerFluentWindow.applyScheduledScheme(window, "Duplicate")
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(3))
+        MousePointerFluentWindow.finishScheduledApply(window, ("", None, False))
+
+        self.assertNotEqual(workers, [caller])
+        window.backend.apply_library_scheme.assert_called_once_with("Scheduled")
+        window.schemePage.invalidateLiveSizeRequests.assert_called_once_with()
+        window.schemePage.schemeBox.setCurrentText.assert_not_called()
+        window.schemePage.loadScheme.assert_not_called()
+        window.refreshRuntimeStatus.assert_called_once_with()
+
+    def test_library_apply_uses_display_name_and_preserves_existing_restore_point(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            scheme_dir = backend.SCHEME_LIBRARY / "stable-key"
+            scheme_dir.mkdir(parents=True)
+            cursor = scheme_dir / "arrow.cur"
+            cursor.write_bytes(b"cursor")
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "用户可见名称",
+                "files": {"Arrow": "arrow.cur"},
+            })
+            try:
+                with mock.patch.object(backend, "apply_refreshed_cursor_scheme") as apply:
+                    backend.apply_library_scheme("stable-key")
+                apply.assert_called_once_with(
+                    "用户可见名称",
+                    {"Arrow": str(cursor)},
+                    backup=False,
+                )
+            finally:
+                backend.apply_storage_root(old_root)
+
+    def test_library_apply_passes_the_saved_cursor_size_to_automatic_switches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            scheme_dir = backend.SCHEME_LIBRARY / "sized-scheme"
+            scheme_dir.mkdir(parents=True)
+            cursor = scheme_dir / "arrow.cur"
+            cursor.write_bytes(b"cursor")
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "带尺寸方案",
+                "files": {"Arrow": "arrow.cur"},
+                "cursor_size_pixels": 80,
+            })
+            try:
+                with mock.patch.object(backend, "apply_refreshed_cursor_scheme") as apply:
+                    backend.apply_library_scheme("sized-scheme")
+                apply.assert_called_once_with(
+                    "带尺寸方案",
+                    {"Arrow": str(cursor)},
+                    cursor_size_pixels=80,
+                    backup=False,
+                )
+            finally:
+                backend.apply_storage_root(old_root)
+
+    def test_live_cursor_size_updates_coalesce_and_finish_with_latest_value(self) -> None:
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        class FakeBackend:
+            def __init__(self):
+                self.calls = []
+
+            @staticmethod
+            def size_level_to_pixels(level):
+                return level * 16 + 16
+
+            def set_system_cursor_size(self, pixels, **_options):
+                self.calls.append(pixels)
+                if len(self.calls) == 1:
+                    first_started.set()
+                    release_first.wait(2)
+                return True
+
+            @staticmethod
+            def cursor_scheme_token():
+                return "scheme-a"
+
+            @staticmethod
+            def log_error(_title, _error):
+                raise AssertionError("unexpected size update failure")
+
+        class Harness:
+            invalidateLiveSizeRequests = SchemePage.invalidateLiveSizeRequests
+
+        page = Harness()
+        page.backend = FakeBackend()
+        page.sizeLevel = 1
+        page._sizeApplyLock = threading.Lock()
+        page._pendingCursorSize = None
+        page._sizeApplyWorkerRunning = False
+        page._sizeApplyGeneration = 0
+        page._sizeApplyCancel = None
+        page.sizeApplyTimer = mock.Mock()
+        page.cursorSizeFinished = mock.Mock()
+        page.liveSizeSwitch = mock.Mock()
+
+        SchemePage.queueLiveCursorSize(page, 32)
+        SchemePage.applyCurrentCursorSize(page)
+        self.assertTrue(first_started.wait(2))
+        page.sizeLevel = 15
+        SchemePage.queueLiveCursorSize(page, 256)
+        SchemePage.applyCurrentCursorSize(page)
+        release_first.set()
+        deadline = time.monotonic() + 2
+        while page._sizeApplyWorkerRunning and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        self.assertFalse(page._sizeApplyWorkerRunning)
+        self.assertEqual(page.backend.calls, [32, 256])
+
+    def test_scheme_rename_keeps_storage_key_and_updates_display_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            backend.create_scheme("stable-key")
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                with mock.patch("ui_pages.scheme_page.QInputDialog.getText", return_value=("新的显示名称", True)):
+                    page.renameScheme()
+
+                snapshot = backend.load_scheme_snapshot("stable-key")
+                self.assertEqual(snapshot.name, "新的显示名称")
+                self.assertEqual(snapshot.key, "stable-key")
+                self.assertTrue((backend.SCHEME_LIBRARY / "stable-key").is_dir())
+                self.assertFalse((backend.SCHEME_LIBRARY / "新的显示名称").exists())
+                self.assertEqual(page.currentSchemeName.text(), "新的显示名称")
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_delete_moves_to_trash_and_undo_restores_both_pages(self) -> None:
+        class FakeInfoBar:
+            def __init__(self):
+                self.widget = None
+                self.closed = False
+
+            def addWidget(self, widget):
+                self.widget = widget
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            backend.create_scheme("recoverable")
+            page = SchemePage(backend)
+            info = FakeInfoBar()
+            try:
+                page.refreshSchemes()
+                with mock.patch("ui_pages.scheme_page.InfoBar.success", return_value=info):
+                    self.assertTrue(page.deleteSchemeKey("recoverable"))
+                self.assertFalse((backend.SCHEME_LIBRARY / "recoverable").exists())
+                self.assertIsNotNone(info.widget)
+
+                with mock.patch.object(page, "showInfo"):
+                    page.restoreDeletedScheme("recoverable", info)
+                self.assertTrue((backend.SCHEME_LIBRARY / "recoverable").is_dir())
+                self.assertEqual(page.schemeBox.currentText(), "recoverable")
+                self.assertTrue(info.closed)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_role_preview_changes_only_after_explicit_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                with mock.patch.object(page, "updateLargePreview") as update_preview:
+                    page.rows["Help"].hovered.emit("Help")
+                    update_preview.assert_not_called()
+
+                    page.rows["Help"].selected.emit("Help")
+                    update_preview.assert_called_once_with("Help")
+
+                self.assertEqual(page.current_preview, "Help")
+                self.assertTrue(page.rows["Help"]._selected)
+                self.assertFalse(page.rows["Arrow"]._selected)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_compact_tabs_keep_selected_role_across_layout_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                page.resize(1200, 800)
+                page.show()
+                app.processEvents()
+                self.assertFalse(page._compactMode)
+
+                page.resize(800, 600)
+                app.processEvents()
+                app.processEvents()
+                self.assertTrue(page._compactMode)
+                self.assertTrue(page.leftPane.isVisible())
+                self.assertFalse(page.rightPane.isVisible())
+
+                page.selectRole("Help")
+                page.compactTabs.items["preview"].click()
+                app.processEvents()
+                self.assertFalse(page.leftPane.isVisible())
+                self.assertTrue(page.rightPane.isVisible())
+                self.assertEqual(page.current_preview, "Help")
+
+                page.rows["Arrow"].hovered.emit("Arrow")
+                self.assertEqual(page.current_preview, "Help")
+                page.resize(1200, 800)
+                app.processEvents()
+                app.processEvents()
+                self.assertFalse(page._compactMode)
+                self.assertTrue(page.leftPane.isVisible())
+                self.assertTrue(page.rightPane.isVisible())
+                self.assertGreater(page.splitter.sizes()[0], 0)
+                self.assertGreater(page.splitter.sizes()[1], 0)
+                self.assertTrue(page.rows["Help"]._selected)
+            finally:
+                page.previewController.close()
+                page.hide()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_replacement_pool_expands_and_uses_count_only_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            page = SchemePage(backend)
+            try:
+                page.emptyGuide.hide()
+                page.dropArea.hide()
+                page.resize(1200, 800)
+                page.show()
+                app.processEvents()
+                page.setReplacementExpanded(False)
+                normal_height = page.leftWorkSplitter.sizes()[1]
+                page.setReplacementExpanded(True)
+                expanded_height = page.leftWorkSplitter.sizes()[1]
+                self.assertGreater(expanded_height, normal_height)
+                self.assertEqual(page.extraExpandButton.toolTip(), "还原替换区")
+
+                first = Path(tmp) / "one.cur"
+                second = Path(tmp) / "two.cur"
+                backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), first, backend.ROLE_BY_REG["Arrow"], 16)
+                backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), second, backend.ROLE_BY_REG["Help"], 16)
+                page.extraFiles = [first, second]
+                page.currentSchemeName.setText("这是一个很长但不应出现在替换区标题里的方案名称")
+                page.updateExtraBox()
+                self.assertEqual(page.extraTitle.text(), "替换鼠标指针  2")
+            finally:
+                page.previewController.close()
+                page.hide()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
     def test_installed_release_uses_installer_asset_and_exposes_release_notes(self) -> None:
         release = {
-            "tag_name": "v2.7.0",
-            "name": "Version 2.7",
+            "tag_name": "v2.8.0",
+            "name": "Version 2.8",
             "body": "New installer support.\n\n- Fixed updates",
-            "html_url": "https://example.com/releases/v2.7.0",
+            "html_url": "https://example.com/releases/v2.8.0",
             "assets": [
-                {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe"},
-                {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe"},
+                {"name": backend.PORTABLE_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/portable.exe", "size": 4, "digest": "sha256:" + "1" * 64},
+                {"name": backend.INSTALLER_RELEASE_ASSET_NAME, "browser_download_url": "https://example.com/installer.exe", "size": 4, "digest": "sha256:" + "2" * 64},
             ],
         }
         with mock.patch.object(backend, "is_installed_application", return_value=True):
@@ -365,7 +806,65 @@ class CursorMetadataTests(unittest.TestCase):
                 info = backend.release_update_info("https://example.com/repo")
         self.assertTrue(info["available"])
         self.assertEqual(info["asset"]["name"], backend.INSTALLER_RELEASE_ASSET_NAME)
+        self.assertEqual(info["asset"]["sha256"], "2" * 64)
         self.assertIn("Fixed updates", info["notes"])
+
+    def test_update_download_is_verified_before_atomic_publish(self) -> None:
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                self.close()
+
+        payload = b"verified executable"
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_app_data = backend.APP_DATA
+            backend.APP_DATA = Path(tmp)
+            try:
+                asset = {
+                    "name": backend.INSTALLER_RELEASE_ASSET_NAME,
+                    "browser_download_url": "https://example.com/update.exe",
+                    "size": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+                with mock.patch.object(backend.urllib.request, "urlopen", return_value=Response(payload)):
+                    downloaded = backend.download_release_asset(asset)
+                self.assertEqual(downloaded.read_bytes(), payload)
+                self.assertFalse(downloaded.with_name(downloaded.name + ".part").exists())
+            finally:
+                backend.APP_DATA = old_app_data
+
+    def test_bad_update_keeps_previous_file_and_removes_partial(self) -> None:
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                self.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_app_data = backend.APP_DATA
+            backend.APP_DATA = Path(tmp)
+            target = backend.APP_DATA / "updates" / backend.INSTALLER_RELEASE_ASSET_NAME
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"previous complete file")
+            try:
+                asset = {
+                    "name": backend.INSTALLER_RELEASE_ASSET_NAME,
+                    "browser_download_url": "https://example.com/update.exe",
+                    "size": 8,
+                    "sha256": "0" * 64,
+                }
+                with mock.patch.object(backend.urllib.request, "urlopen", return_value=Response(b"short")):
+                    with self.assertRaisesRegex(RuntimeError, "下载不完整"):
+                        backend.download_release_asset(asset)
+                self.assertEqual(target.read_bytes(), b"previous complete file")
+                self.assertFalse(target.with_name(target.name + ".part").exists())
+            finally:
+                backend.APP_DATA = old_app_data
 
     def test_installed_application_path_and_installer_build_contract(self) -> None:
         self.assertTrue(backend.is_installed_application(backend.installed_main_exe()))
@@ -383,8 +882,16 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertIn("{autodesktop}", installer_script)
         self.assertIn('Name: "{autodesktop}\\卸载 {#AppName}"', installer_script)
         self.assertIn("--prepare-uninstall", installer_script)
+        self.assertIn("postinstall nowait skipifsilent", installer_script)
+        self.assertNotIn("Check: WizardSilent", installer_script)
+        self.assertIn('Type: dirifempty; Name: "{app}"', installer_script)
         self.assertIn("-PackageMode Both", workflow)
         self.assertIn("MousePointer_Installer.exe", workflow)
+        self.assertIn('"draft": True', workflow)
+        self.assertIn("Uploaded asset verification failed", workflow)
+        self.assertNotIn('request("DELETE",', workflow)
+        self.assertIn('PublicName = "MousePointer_Portable.exe"', build_script)
+        self.assertIn('PublicName = "MousePointer_Installer.exe"', build_script)
 
     def test_installed_update_launches_installer_after_current_process_exits(self) -> None:
         old_frozen = backend.IS_FROZEN
@@ -452,6 +959,24 @@ class CursorMetadataTests(unittest.TestCase):
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
 
+    def test_scheme_page_loading_placeholder_never_loads_as_a_scheme(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            try:
+                with mock.patch.object(backend, "load_scheme_snapshot") as load_snapshot:
+                    page = SchemePage(backend)
+                    try:
+                        load_snapshot.assert_not_called()
+                        self.assertIsNone(page.currentSchemeDir())
+                        self.assertEqual(page.buildDisabledReason(), "请先导入或新建一个可应用方案。")
+                    finally:
+                        page.previewController.close()
+                        page.deleteLater()
+            finally:
+                backend.apply_storage_root(old_root)
+
     def test_resource_page_is_grid_only_and_switch_page_has_no_save_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _app = QApplication.instance() or QApplication([])
@@ -491,10 +1016,17 @@ class CursorMetadataTests(unittest.TestCase):
                     cursor_summary_text=cursor_kind_summary_text,
                     style_summary_chip=lambda *_args: None,
                 )
+                resource.resize(1100, 720)
+                resource.show()
                 resource.render()
-                self.assertIsInstance(resource.cards, QGridLayout)
+                deadline = time.monotonic() + 2.0
+                while resource.cardModel.rowCount() < 1 and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                self.assertIsInstance(resource.cardView, QListView)
+                self.assertEqual(resource.cardModel.rowCount(), 1)
                 self.assertFalse(hasattr(resource, "gridButton"))
-                self.assertEqual(len(resource.previewQueue), len(backend.CURSOR_ROLES))
+                self.assertFalse(hasattr(resource, "cards"))
+                self.assertEqual(len(resource.cardModel.records[0].paths), len(backend.CURSOR_ROLES))
                 self.assertGreaterEqual(resource.resourceCardHeight(), 280)
                 self.assertTrue(hasattr(resource, "previewSizeSlider"))
                 switch = SwitchPage(backend, page)
@@ -598,12 +1130,35 @@ class CursorMetadataTests(unittest.TestCase):
         self.assertEqual(normalized.getchannel("A").getextrema(), (255, 255))
         self.assertEqual(normalized.getpixel((0, 0))[:3], (10, 20, 30))
 
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows GDI cursor renderer")
+    def test_windows_cursor_renderer_returns_nonblank_transparent_bitmap(self) -> None:
+        path = backend.default_cursor_path(backend.ROLE_BY_REG["Arrow"])
+        if path is None or not path.exists():
+            self.skipTest("系统默认箭头文件不可用")
+        image = backend.render_cursor_with_windows(path, 64)
+        self.assertIsNotNone(image)
+        alpha = image.getchannel("A")
+        self.assertIsNotNone(alpha.getbbox())
+        self.assertNotEqual(alpha.getbbox(), (0, 0, 64, 64))
+
+    def test_live_preview_places_pointer_at_effective_hotspot_without_edge_clamping(self) -> None:
+        _app = QApplication.instance() or QApplication([])
+        pane = PreviewPane()
+        pane.setPreview(QPixmap(100, 50), (1.0, 0.5))
+        try:
+            self.assertEqual(pane.previewTopLeft(QPoint(200, 100)), QPoint(101, 76))
+            self.assertEqual(pane.previewTopLeft(QPoint(0, 0)), QPoint(-99, -24))
+        finally:
+            pane.deleteLater()
+
     def test_ani_frame_cache_isolated_for_same_named_sources(self) -> None:
-        payload = b"\x00\x00\x02\x00\x01\x00" + b"frame-data" * 3
-        chunk = b"icon" + len(payload).to_bytes(4, "little") + payload
-        if len(payload) % 2:
-            chunk += b"\x00"
-        data = b"RIFF" + (len(chunk) + 4).to_bytes(4, "little") + b"ACON" + chunk
+        image = b"frame-data"
+        payload = struct.pack("<HHH", 0, 2, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 2, len(image), 22) + image
+        icon = b"icon" + len(payload).to_bytes(4, "little") + payload + (b"\x00" if len(payload) % 2 else b"")
+        fram = b"fram" + icon
+        chunks = b"anih" + (36).to_bytes(4, "little") + struct.pack("<9I", 36, 1, 1, 0, 0, 0, 0, 6, 1)
+        chunks += b"LIST" + len(fram).to_bytes(4, "little") + fram + (b"\x00" if len(fram) % 2 else b"")
+        data = b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"ACON" + chunks
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             first = root / "one" / "arrow.ani"
@@ -622,6 +1177,25 @@ class CursorMetadataTests(unittest.TestCase):
             self.assertEqual(len(first_frames), 1)
             self.assertEqual(len(second_frames), 1)
             self.assertNotEqual(first_frames[0].parent, second_frames[0].parent)
+
+    def test_convert_to_cursor_rewrites_every_ani_frame_hotspot(self) -> None:
+        image = b"frame-data"
+        frame = struct.pack("<HHH", 0, 2, 1) + struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 2, len(image), 22) + image
+        icon = b"icon" + len(frame).to_bytes(4, "little") + frame + (b"\x00" if len(frame) % 2 else b"")
+        fram = b"fram" + icon
+        chunks = b"anih" + (36).to_bytes(4, "little") + struct.pack("<9I", 36, 1, 1, 0, 0, 0, 0, 6, 1)
+        chunks += b"LIST" + len(fram).to_bytes(4, "little") + fram + (b"\x00" if len(fram) % 2 else b"")
+        data = b"RIFF" + (len(chunks) + 4).to_bytes(4, "little") + b"ACON" + chunks
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "busy.ani"
+            output = Path(tmp) / "saved.ani"
+            source.write_bytes(data)
+
+            backend.convert_to_cursor(source, output, backend.ROLE_BY_REG["Wait"], 32, (0.75, 0.25))
+
+            entry = parse_cur_entries(parse_ani_bytes(output.read_bytes()).frames[0])[0]
+            self.assertEqual((entry.hotspot_x, entry.hotspot_y), (23, 8))
+            self.assertEqual(source.read_bytes(), data)
 
     def test_navigation_expands_only_for_maximized_or_fullscreen_window(self) -> None:
         class Panel:
@@ -759,10 +1333,13 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             try:
                 page.beginImportBatch()
                 name = page.importRootAsScheme(package, "Loose Assets", package, duplicate_policy="copy")
-                _scheme_dir, data = backend.scheme_manifest_data(name)
+                scheme_dir, data = backend.scheme_manifest_data(name)
                 self.assertFalse(data.get("resource_only", False))
-                self.assertEqual(data.get("files", {}).get("Arrow"), "arrow.cur")
-                self.assertIn("extras/preview.png", data.get("extras", []))
+                self.assertTrue(data.get("files", {}).get("Arrow", "").startswith("assets/"))
+                self.assertEqual((scheme_dir / data["files"]["Arrow"]).read_bytes(), b"cur")
+                self.assertEqual(len(data.get("extras", [])), 1)
+                self.assertTrue(data["extras"][0].startswith("extras/"))
+                self.assertEqual((scheme_dir / data["extras"][0]).read_bytes(), b"png")
                 self.assertNotIn("extras/arrow.cur", data.get("extras", []))
                 self.assertTrue(any("manual.pdf" in item for item in page.importFiltered))
             finally:
@@ -788,10 +1365,12 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             try:
                 page.beginImportBatch()
                 self.assertEqual(set(page.importPackagePath(package, notify=False)), {"First", "Second"})
-                _first_dir, first_data = backend.scheme_manifest_data("First")
-                _second_dir, second_data = backend.scheme_manifest_data("Second")
-                self.assertEqual(first_data.get("extras"), ["extras/preview-first.png"])
-                self.assertEqual(second_data.get("extras"), ["extras/preview-second.png"])
+                first_dir, first_data = backend.scheme_manifest_data("First")
+                second_dir, second_data = backend.scheme_manifest_data("Second")
+                self.assertEqual(len(first_data.get("extras", [])), 1)
+                self.assertEqual(len(second_data.get("extras", [])), 1)
+                self.assertEqual((first_dir / first_data["extras"][0]).read_bytes(), b"png")
+                self.assertEqual((second_dir / second_data["extras"][0]).read_bytes(), b"png")
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
@@ -803,7 +1382,11 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             for name in ["Mouse Scheme 1", "Mouse Scheme 2"]:
                 scheme_dir = backend.SCHEME_LIBRARY / name
                 scheme_dir.mkdir(parents=True)
-                (scheme_dir / "scheme.json").write_text("{}", encoding="utf-8")
+                (scheme_dir / "arrow.cur").write_bytes(b"cursor")
+                (scheme_dir / "scheme.json").write_text(
+                    json.dumps({"name": name, "files": {"Arrow": "arrow.cur"}}),
+                    encoding="utf-8",
+                )
             try:
                 item = {
                     "mode": "input",
@@ -832,7 +1415,7 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
             scheme = backend.SCHEME_LIBRARY / "Resource Only"
             extras = scheme / "extras"
             extras.mkdir(parents=True)
-            (extras / "arrow.cur").write_bytes(b"cur")
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), extras / "arrow.cur", backend.ROLE_BY_REG["Arrow"], 16)
             backend.write_json_atomic(scheme / "scheme.json", {
                 "name": "Resource Only",
                 "files": {},
@@ -849,10 +1432,229 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
                 page.loadScheme("Resource Only")
                 self.assertEqual([path.name for path in page.extraFiles], ["arrow.cur"])
                 page.applyFileToRole("Arrow", page.extraFiles[0])
+                wait_for_editor_save(page)
                 _scheme_dir, manifest = backend.scheme_manifest_data("Resource Only")
-                self.assertEqual(manifest["files"], {"Arrow": "arrow.cur"})
+                self.assertTrue(manifest["files"]["Arrow"].startswith("assets/"))
+                self.assertTrue(manifest["files"]["Arrow"].endswith(".cur"))
                 self.assertFalse(manifest.get("resource_only", False))
                 self.assertIn("Resource Only", page.schemeNames())
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_picker_replacement_preserves_displaced_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source_dir = Path(tmp) / "source"
+            source_dir.mkdir()
+            old_cursor = source_dir / "old.cur"
+            incoming = source_dir / "incoming.cur"
+            old_cursor.write_bytes(b"old cursor")
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            backend.apply_storage_root(storage)
+            page = SchemePage(backend, open_file_name=lambda *_args: str(incoming))
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = [incoming]
+                page.hotspots = {"Arrow": (0.8, 0.9)}
+                with (
+                    mock.patch.object(page.rows["Arrow"], "setPath") as set_path,
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "autoSaveCurrentScheme") as auto_save,
+                ):
+                    page.pickFileForRole("Arrow")
+
+                self.assertEqual(page.selected["Arrow"], incoming)
+                self.assertEqual(page.extraFiles, [old_cursor])
+                self.assertNotIn("Arrow", page.hotspots)
+                set_path.assert_called_once_with(incoming)
+                auto_save.assert_called_once_with()
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_editor_undo_redo_restores_role_pool_and_hotspot_together(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            old_cursor = Path(tmp) / "old.cur"
+            incoming = Path(tmp) / "incoming.cur"
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "red"), old_cursor, backend.ROLE_BY_REG["Arrow"], 16)
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "blue"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            page = SchemePage(backend)
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = [incoming]
+                page.hotspots = {"Arrow": (0.75, 0.25)}
+                page.rows["Arrow"].setPath(old_cursor)
+                with mock.patch.object(page, "autoSaveCurrentScheme") as auto_save:
+                    self.assertTrue(page.applyFileToRole("Arrow", incoming))
+                    self.assertEqual(page.selected["Arrow"], incoming)
+                    self.assertEqual(page.extraFiles, [old_cursor])
+                    self.assertNotIn("Arrow", page.hotspots)
+                    self.assertTrue(page.undoButton.isEnabled())
+
+                    page.undoEditorChange()
+                    self.assertEqual(page.selected["Arrow"], old_cursor)
+                    self.assertEqual(page.extraFiles, [incoming])
+                    self.assertEqual(page.hotspots["Arrow"], (0.75, 0.25))
+                    self.assertTrue(page.redoButton.isEnabled())
+
+                    page.redoEditorChange()
+                    self.assertEqual(page.selected["Arrow"], incoming)
+                    self.assertEqual(page.extraFiles, [old_cursor])
+                    self.assertNotIn("Arrow", page.hotspots)
+                    self.assertEqual(auto_save.call_count, 3)
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_clear_replacement_pool_can_be_undone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            backend.apply_storage_root(Path(tmp) / "storage")
+            first = Path(tmp) / "first.cur"
+            second = Path(tmp) / "second.cur"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            page = SchemePage(backend)
+            try:
+                page.extraFiles = [first, second]
+                with mock.patch.object(page, "autoSaveCurrentScheme"):
+                    page.clearExtraResources()
+                    self.assertEqual(page.extraFiles, [])
+                    page.undoEditorChange()
+                self.assertEqual(page.extraFiles, [first, second])
+            finally:
+                page.previewController.close()
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_replacement_rejects_filtered_file_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            old_cursor = Path(tmp) / "old.cur"
+            invalid = Path(tmp) / "notes.pdf"
+            old_cursor.write_bytes(b"old cursor")
+            invalid.write_bytes(b"not a cursor")
+            backend.apply_storage_root(storage)
+            page = SchemePage(backend)
+            try:
+                page.selected = {"Arrow": old_cursor}
+                page.extraFiles = []
+                page.hotspots = {"Arrow": (0.2, 0.3)}
+                with mock.patch.object(page, "autoSaveCurrentScheme") as auto_save:
+                    page.applyFileToRole("Arrow", invalid)
+
+                self.assertEqual(page.selected, {"Arrow": old_cursor})
+                self.assertEqual(page.extraFiles, [])
+                self.assertEqual(page.hotspots, {"Arrow": (0.2, 0.3)})
+                self.assertIn("文档", page.status.text())
+                auto_save.assert_not_called()
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_scheme_replacement_persists_old_cursor_as_extra_without_touching_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source_dir = Path(tmp) / "source"
+            source_dir.mkdir()
+            incoming = source_dir / "incoming.cur"
+            backend.write_png_cursor(Image.new("RGBA", (16, 16), "green"), incoming, backend.ROLE_BY_REG["Arrow"], 16)
+            incoming_bytes = incoming.read_bytes()
+            backend.apply_storage_root(storage)
+            scheme_dir = backend.SCHEME_LIBRARY / "Replacement Test"
+            scheme_dir.mkdir(parents=True)
+            old_cursor = scheme_dir / "old.cur"
+            old_bytes = b"old cursor bytes"
+            old_cursor.write_bytes(old_bytes)
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "Replacement Test",
+                "files": {"Arrow": "old.cur"},
+                "hotspots": {"Arrow": [0.8, 0.9]},
+            })
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                self.assertEqual(page.schemeBox.currentText(), "Replacement Test")
+                with (
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "updateFirstRunState"),
+                    mock.patch.object(page, "syncSchemePicker"),
+                ):
+                    page.applyFileToRole("Arrow", incoming)
+                    wait_for_editor_save(page)
+
+                self.assertEqual(page.selected["Arrow"].read_bytes(), incoming_bytes, page.status.text())
+                self.assertNotIn("失败", page.status.text(), page.status.text())
+                self.assertEqual(page.selected["Arrow"].parent, scheme_dir / "assets")
+                saved_dir, manifest = backend.scheme_manifest_data("Replacement Test")
+                self.assertEqual((saved_dir / manifest["files"]["Arrow"]).read_bytes(), incoming_bytes)
+                self.assertEqual(len(manifest.get("extras", [])), 1)
+                self.assertEqual((saved_dir / manifest["extras"][0]).read_bytes(), old_bytes)
+                self.assertNotIn("Arrow", manifest.get("hotspots", {}))
+                self.assertEqual(incoming.read_bytes(), incoming_bytes)
+            finally:
+                page.deleteLater()
+                backend.apply_storage_root(old_root)
+
+    def test_image_source_is_preserved_and_reused_for_later_size_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _app = QApplication.instance() or QApplication([])
+            old_root = backend.SCHEME_LIBRARY.parent
+            storage = Path(tmp) / "storage"
+            source = Path(tmp) / "arrow.png"
+            Image.new("RGBA", (23, 31), (10, 120, 230, 255)).save(source)
+            source_bytes = source.read_bytes()
+            backend.apply_storage_root(storage)
+            scheme_dir = backend.SCHEME_LIBRARY / "Image Source"
+            scheme_dir.mkdir(parents=True)
+            backend.write_json_atomic(scheme_dir / "scheme.json", {
+                "name": "Image Source",
+                "files": {},
+                "extras": [],
+                "resource_only": True,
+            })
+            page = SchemePage(backend)
+            try:
+                page.refreshSchemes()
+                with (
+                    mock.patch.object(page, "updateExtraBox"),
+                    mock.patch.object(page, "updateLargePreview"),
+                    mock.patch.object(page, "updateFirstRunState"),
+                    mock.patch.object(page, "syncSchemePicker"),
+                ):
+                    page.applyFileToRole("Arrow", source)
+                    wait_for_editor_save(page)
+                    first_snapshot = backend.load_scheme_snapshot("Image Source")
+                    first_generated = first_snapshot.files["Arrow"]
+                    first_source = first_snapshot.source_files[first_generated]
+                    page.sizeLevel = 7
+                    page.autoSaveCurrentScheme()
+                    wait_for_editor_save(page)
+
+                second_snapshot = backend.load_scheme_snapshot("Image Source")
+                second_generated = second_snapshot.files["Arrow"]
+                self.assertNotEqual(first_generated, second_generated)
+                self.assertEqual(
+                    (second_snapshot.scheme_dir / second_snapshot.source_files[second_generated]).read_bytes(),
+                    source_bytes,
+                )
+                self.assertEqual((first_snapshot.scheme_dir / first_source).read_bytes(), source_bytes)
+                self.assertEqual(source.read_bytes(), source_bytes)
+                self.assertEqual(second_snapshot.revision, 2)
             finally:
                 page.deleteLater()
                 backend.apply_storage_root(old_root)
@@ -877,7 +1679,11 @@ HKCU,"Control Panel\\Cursors\\Schemes","My Scheme",,"{scheme_value}"
     def test_generated_installer_embeds_inf_without_tkinter_dependency(self) -> None:
         source = backend.installer_source("Test Scheme", {"Arrow": "arrow.cur"}, 64, "install.inf")
         self.assertIn('INF_FILE_NAME = "install.inf"', source)
-        self.assertIn("shutil.copy2(inf_source, target_dir / INF_FILE_NAME)", source)
+        self.assertIn("from cursor_core.package_installer import PackageApplyError, install_cursor_package", source)
+        self.assertIn('register_only = "--register-only" in sys.argv', source)
+        self.assertIn("apply_scheme=not register_only", source)
+        self.assertNotIn("MouseCursorThemes", source)
+        self.assertNotIn("winreg", source)
         self.assertNotIn("tkinter", source)
 
 
