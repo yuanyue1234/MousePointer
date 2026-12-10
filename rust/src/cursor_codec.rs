@@ -83,8 +83,8 @@ pub struct AniStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AniMetadata {
-    pub frames: Vec<Vec<u8>>,
+pub struct AniMetadata<'a> {
+    pub frames: Vec<&'a [u8]>,
     pub sequence: Vec<u32>,
     pub rates: Vec<u32>,
     pub default_rate: u32,
@@ -92,7 +92,7 @@ pub struct AniMetadata {
     pub declared_steps: u32,
 }
 
-impl AniMetadata {
+impl AniMetadata<'_> {
     pub fn effective_sequence(&self) -> Vec<usize> {
         if self.sequence.is_empty() {
             (0..self.frames.len()).collect()
@@ -214,41 +214,26 @@ pub fn validate_icon_directory(
         if image_size == 0 || image_offset_usize < table_end || image_end > data.len() {
             return Err(CursorFormatError::new("图标图像数据不完整"));
         }
+        if expected_type == 2 {
+            let (width, height) = cursor_dimensions(data, offset);
+            if read_u16_le(data, offset + 4)? >= width || read_u16_le(data, offset + 6)? >= height {
+                return Err(CursorFormatError::new("CUR 热点坐标越界"));
+            }
+        }
     }
     Ok(count)
 }
 
 pub fn parse_cur_entries(data: &[u8]) -> Result<Vec<CursorEntry>, CursorFormatError> {
-    if data.len() < HEADER_SIZE {
-        return Err(CursorFormatError::new("CUR 文件头不完整"));
-    }
-    let reserved = read_u16_le(data, 0)?;
-    let image_type = read_u16_le(data, 2)?;
-    let count = read_u16_le(data, 4)?;
-    if reserved != 0 || image_type != 2 || count == 0 {
-        return Err(CursorFormatError::new("CUR 文件头无效"));
-    }
     let count = validate_icon_directory(data, 2)?;
     let mut entries = Vec::with_capacity(count);
     for index in 0..count {
         let offset = HEADER_SIZE + index * DIR_ENTRY_SIZE;
-        let width = if data[offset] == 0 {
-            256
-        } else {
-            u16::from(data[offset])
-        };
-        let height = if data[offset + 1] == 0 {
-            256
-        } else {
-            u16::from(data[offset + 1])
-        };
+        let (width, height) = cursor_dimensions(data, offset);
         let hotspot_x = read_u16_le(data, offset + 4)?;
         let hotspot_y = read_u16_le(data, offset + 6)?;
         let image_size = read_u32_le(data, offset + 8)?;
         let image_offset = read_u32_le(data, offset + 12)?;
-        if hotspot_x >= width || hotspot_y >= height {
-            return Err(CursorFormatError::new("CUR 热点坐标越界"));
-        }
         entries.push(CursorEntry {
             width,
             height,
@@ -259,6 +244,11 @@ pub fn parse_cur_entries(data: &[u8]) -> Result<Vec<CursorEntry>, CursorFormatEr
         });
     }
     Ok(entries)
+}
+
+fn cursor_dimensions(data: &[u8], offset: usize) -> (u16, u16) {
+    let dimension = |byte| if byte == 0 { 256 } else { u16::from(byte) };
+    (dimension(data[offset]), dimension(data[offset + 1]))
 }
 
 fn clamp_ratio(value: f64) -> f64 {
@@ -327,44 +317,39 @@ struct ChunkSpan<'a> {
     payload_end: usize,
 }
 
-fn collect_chunks<'a>(
+fn next_chunk<'a>(
     data: &'a [u8],
-    start: usize,
+    position: &mut usize,
     end: usize,
-) -> Result<Vec<ChunkSpan<'a>>, CursorFormatError> {
-    let mut chunks = Vec::new();
-    let mut offset = start;
-    while offset < end {
-        if end - offset < CHUNK_HEADER_SIZE {
-            return Err(CursorFormatError::new("ANI 块目录不完整"));
-        }
-        let id: &'a [u8; 4] = data[offset..offset + 4]
-            .try_into()
-            .map_err(|_| CursorFormatError::new("ANI 块目录不完整"))?;
-        let size = read_u32_le(data, offset + 4)?;
-        let size_usize =
-            usize::try_from(size).map_err(|_| CursorFormatError::new("ANI 块数据越界"))?;
-        let payload_start = offset + CHUNK_HEADER_SIZE;
-        let payload_end = payload_start
-            .checked_add(size_usize)
-            .ok_or_else(|| CursorFormatError::new("ANI 块数据越界"))?;
-        let padded_end = payload_end
-            .checked_add(size_usize & 1)
-            .ok_or_else(|| CursorFormatError::new("ANI 块数据越界"))?;
-        if payload_end > end || padded_end > end {
-            return Err(CursorFormatError::new("ANI 块数据越界"));
-        }
-        chunks.push(ChunkSpan {
-            id,
-            payload_start,
-            payload_end,
-        });
-        offset = padded_end;
+) -> Result<Option<ChunkSpan<'a>>, CursorFormatError> {
+    let offset = *position;
+    if offset == end {
+        return Ok(None);
     }
-    if offset != end {
-        return Err(CursorFormatError::new("ANI 块对齐无效"));
+    if end - offset < CHUNK_HEADER_SIZE {
+        return Err(CursorFormatError::new("ANI 块目录不完整"));
     }
-    Ok(chunks)
+    let id: &'a [u8; 4] = data[offset..offset + 4]
+        .try_into()
+        .map_err(|_| CursorFormatError::new("ANI 块目录不完整"))?;
+    let size = read_u32_le(data, offset + 4)?;
+    let size_usize = usize::try_from(size).map_err(|_| CursorFormatError::new("ANI 块数据越界"))?;
+    let payload_start = offset + CHUNK_HEADER_SIZE;
+    let payload_end = payload_start
+        .checked_add(size_usize)
+        .ok_or_else(|| CursorFormatError::new("ANI 块数据越界"))?;
+    let padded_end = payload_end
+        .checked_add(size_usize & 1)
+        .ok_or_else(|| CursorFormatError::new("ANI 块数据越界"))?;
+    if payload_end > end || padded_end > end {
+        return Err(CursorFormatError::new("ANI 块数据越界"));
+    }
+    *position = padded_end;
+    Ok(Some(ChunkSpan {
+        id,
+        payload_start,
+        payload_end,
+    }))
 }
 
 fn unpack_u32_array(payload: &[u8], error_message: &str) -> Result<Vec<u32>, CursorFormatError> {
@@ -377,9 +362,9 @@ fn unpack_u32_array(payload: &[u8], error_message: &str) -> Result<Vec<u32>, Cur
         .collect())
 }
 
-pub fn parse_ani(data: &[u8]) -> Result<AniMetadata, CursorFormatError> {
+pub fn parse_ani(data: &[u8]) -> Result<AniMetadata<'_>, CursorFormatError> {
     let end = riff_end(data)?;
-    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut frames = Vec::new();
     let mut sequence: Vec<u32> = Vec::new();
     let mut rates: Vec<u32> = Vec::new();
     let mut default_rate = DEFAULT_ANI_RATE_JIFFIES;
@@ -387,7 +372,8 @@ pub fn parse_ani(data: &[u8]) -> Result<AniMetadata, CursorFormatError> {
     let mut declared_steps = 0u32;
     let mut header_seen = false;
 
-    for chunk in collect_chunks(data, RIFF_HEADER_SIZE, end)? {
+    let mut position = RIFF_HEADER_SIZE;
+    while let Some(chunk) = next_chunk(data, &mut position, end)? {
         let payload = &data[chunk.payload_start..chunk.payload_end];
         match chunk.id {
             b"anih" => {
@@ -414,17 +400,18 @@ pub fn parse_ani(data: &[u8]) -> Result<AniMetadata, CursorFormatError> {
                 rates = unpack_u32_array(payload, "ANI rate 块长度无效")?;
             }
             b"LIST" if payload.len() >= 4 && &payload[0..4] == b"fram" => {
-                for child in collect_chunks(data, chunk.payload_start + 4, chunk.payload_end)? {
+                let mut position = chunk.payload_start + 4;
+                while let Some(child) = next_chunk(data, &mut position, chunk.payload_end)? {
                     if child.id == b"icon" {
                         let frame = &data[child.payload_start..child.payload_end];
                         if is_cur_data(frame) {
-                            parse_cur_entries(frame)?;
+                            validate_icon_directory(frame, 2)?;
                         } else if is_ico_data(frame) {
                             validate_icon_directory(frame, 1)?;
                         } else {
                             return Err(CursorFormatError::new("ANI 内含无效图标帧"));
                         }
-                        frames.push(frame.to_vec());
+                        frames.push(frame);
                     }
                 }
             }
@@ -483,14 +470,16 @@ pub fn rewrite_ani_hotspot_bytes(
     parse_ani(data)?;
     let mut rewritten = data.to_vec();
     let end = riff_end(data)?;
-    for chunk in collect_chunks(data, RIFF_HEADER_SIZE, end)? {
+    let mut position = RIFF_HEADER_SIZE;
+    while let Some(chunk) = next_chunk(data, &mut position, end)? {
         if chunk.id != b"LIST"
             || chunk.payload_end - chunk.payload_start < 4
             || &data[chunk.payload_start..chunk.payload_start + 4] != b"fram"
         {
             continue;
         }
-        for child in collect_chunks(data, chunk.payload_start + 4, chunk.payload_end)? {
+        let mut position = chunk.payload_start + 4;
+        while let Some(child) = next_chunk(data, &mut position, chunk.payload_end)? {
             if child.id != b"icon" {
                 continue;
             }
