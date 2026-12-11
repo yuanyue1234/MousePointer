@@ -44,7 +44,16 @@ use std::{
 
 type CursorImage = io::Result<Arc<RenderImage>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopPage {
+    Scheme,
+    Library,
+    Switching,
+    Settings,
+}
+
 struct LibraryView {
+    page: DesktopPage,
     schemes: io::Result<Vec<SchemeSummary>>,
     active: Option<ActiveCursorScheme>,
     selected: Option<OsString>,
@@ -52,6 +61,7 @@ struct LibraryView {
     pending_preview: Option<Task<()>>,
     selected_role: Option<String>,
     preview_assets: BTreeMap<String, PathBuf>,
+    thumbnails: BTreeMap<String, Arc<RenderImage>>,
     resource_pool: Vec<PathBuf>,
     status: Option<String>,
     applying: bool,
@@ -188,6 +198,8 @@ impl LibraryView {
             deleted: None,
             cancel_import: None,
             starts_at_login: starts_at_login().unwrap_or(false),
+            page: DesktopPage::Scheme,
+            thumbnails: BTreeMap::new(),
             system_gate,
             settings: cx.new(|cx| desktop_settings::SettingsView::new(window, cx)),
         }
@@ -201,6 +213,7 @@ impl LibraryView {
         self.pending_preview = None;
         self.selected_role = None;
         self.preview_assets.clear();
+        self.thumbnails.clear();
         self.resource_pool.clear();
     }
 
@@ -391,14 +404,26 @@ impl LibraryView {
             let key = key
                 .to_str()
                 .ok_or_else(|| io::Error::other("无效方案标识"))?;
-            scheme_store::load_scheme(&configured_library()?, key, CURSOR_SCHEME_ORDER)
-                .map_err(io::Error::other)
+            let snapshot =
+                scheme_store::load_scheme(&configured_library()?, key, CURSOR_SCHEME_ORDER)
+                    .map_err(io::Error::other)?;
+            let thumbnails = snapshot
+                .files
+                .iter()
+                .filter_map(|(role, path)| {
+                    render_cursor(&snapshot.scheme_dir.join(path), 1)
+                        .ok()
+                        .map(|image| (role.clone(), image))
+                })
+                .collect();
+            Ok::<_, io::Error>((snapshot, thumbnails))
         });
         self.pending_preview = Some(cx.spawn(async move |entity, cx| {
             let result = load.await;
             let next = entity.update(cx, |view, cx| {
                 match result {
-                    Ok(snapshot) => {
+                    Ok((snapshot, thumbnails)) => {
+                        view.thumbnails = thumbnails;
                         view.preview_assets = snapshot
                             .files
                             .iter()
@@ -744,9 +769,80 @@ impl Render for LibraryView {
                     .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
             );
         }
-        div()
-            .id("scheme-library")
+        let nav = div()
+            .bg(rgb(0xeef2f8))
+            .w(px(108.0))
+            .flex_shrink_0()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(
+                [
+                    (DesktopPage::Scheme, "鼠标方案"),
+                    (DesktopPage::Library, "资源库"),
+                    (DesktopPage::Switching, "方案切换"),
+                    (DesktopPage::Settings, "设置"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (page, label))| {
+                    let entry = div()
+                        .border_l_2()
+                        .border_color(rgb(if self.page == page {
+                            0x4c87f8
+                        } else {
+                            0xeef2f8
+                        }))
+                        .child(
+                            Button::new(("navigation", index))
+                                .label(label)
+                                .selected(self.page == page)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.page = page;
+                                    cx.notify();
+                                })),
+                        );
+                    if page == DesktopPage::Settings {
+                        entry.mt_auto()
+                    } else {
+                        entry
+                    }
+                }),
+            );
+        let shell = div()
             .size_full()
+            .flex()
+            .bg(rgb(0xf4f7fa))
+            .text_color(rgb(0x171b22))
+            .child(nav);
+        let page = div()
+            .id("desktop-page")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3();
+        let title = |label| div().text_xl().font_weight(FontWeight::BOLD).child(label);
+        let card = || {
+            div()
+                .bg(rgb(0xfcfdfe))
+                .border_1()
+                .border_color(rgb(0xe5eaf1))
+                .rounded_md()
+                .p_3()
+        };
+        let scheme_page = self.page == DesktopPage::Scheme;
+        if self.page == DesktopPage::Switching {
+            return shell.child(
+                page.child(title("方案切换"))
+                    .child(card().child(self.settings.clone())),
+            );
+        }
+        let body = div()
+            .id("scheme-library")
             .overflow_y_scroll()
             .p_6()
             .flex()
@@ -757,7 +853,13 @@ impl Render for LibraryView {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_xl().child("鼠标指针方案"))
+                    .child(title(if scheme_page {
+                        "鼠标方案"
+                    } else if self.page == DesktopPage::Library {
+                        "资源库"
+                    } else {
+                        "设置"
+                    }))
                     .child(
                         Button::new("restore")
                             .label("恢复备份")
@@ -784,16 +886,15 @@ impl Render for LibraryView {
                             })),
                     ),
             )
-            .child(editor)
-            .child(
+            .children((self.page != DesktopPage::Settings).then(|| editor.flex_wrap()))
+            .children((self.page == DesktopPage::Library).then(|| {
                 Button::new("online-library")
                     .label("打开在线资源库")
                     .on_click(|_, _, cx| {
                         cx.open_url("https://yuanyue1234.github.io/MousePointer/resources/")
-                    }),
-            )
-            .child(self.settings.clone())
-            .child(
+                    })
+            }))
+            .children((self.page == DesktopPage::Settings).then(|| {
                 Checkbox::new("starts-at-login")
                     .label("登录 Windows 时后台启动")
                     .checked(self.starts_at_login)
@@ -803,8 +904,8 @@ impl Render for LibraryView {
                             Err(error) => view.status = Some(format!("无法更新自启动：{error}")),
                         }
                         cx.notify();
-                    })),
-            )
+                    }))
+            }))
             .children(
                 self.status
                     .as_ref()
@@ -854,7 +955,6 @@ impl Render for LibraryView {
                             )
                     }),
             )
-            .children(self.preview.as_ref().map(preview_content))
             .children(
                 selected
                     .zip(self.selected_role.clone())
@@ -892,28 +992,77 @@ impl Render for LibraryView {
                     }),
             )
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                div().grid().grid_cols(2).gap_3().children(
                     CURSOR_SCHEME_ORDER
                         .iter()
                         .enumerate()
                         .filter_map(|(index, role)| {
-                            if self.selected.is_none() {
+                            if !scheme_page || self.selected.is_none() {
                                 return None;
                             }
                             let name = (*role).to_owned();
                             let label = find_role(role).map_or(*role, |role| role.label);
                             Some(
-                                Button::new(("role", index))
-                                    .label(label)
-                                    .selected(self.selected_role.as_deref() == Some(*role))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.preview_role(name.clone(), cx)
-                                    })),
+                                card()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .children(
+                                        self.thumbnails
+                                            .get(*role)
+                                            .map(|image| img(image.clone()).size(px(44.0))),
+                                    )
+                                    .child(
+                                        Button::new(("role", index))
+                                            .label(label)
+                                            .selected(self.selected_role.as_deref() == Some(*role))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.preview_role(name.clone(), cx)
+                                            })),
+                                    ),
                             )
                         }),
                 ),
             )
-            .children(content)
+            .children((self.page != DesktopPage::Settings).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(content.into_iter().map(|row| card().child(row)))
+            }));
+        let preview = scheme_page.then(|| {
+            card()
+                .w(px(350.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(title("实时预览"))
+                .child(div().text_sm().child("选择左侧鼠标状态以查看预览"))
+                .child(
+                    div()
+                        .h(px(310.0))
+                        .bg(rgb(0xf4f8fc))
+                        .border_1()
+                        .border_color(rgb(0xdce9fa))
+                        .rounded_md()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .children(self.preview.as_ref().map(preview_content)),
+                )
+        });
+        shell.child(
+            page.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().child(body))
+                    .children(preview),
+            ),
+        )
     }
 }
 
@@ -943,8 +1092,13 @@ fn import_selection(
 }
 
 fn render_preview(path: &Path) -> CursorImage {
+    render_cursor(path, usize::MAX)
+}
+
+fn render_cursor(path: &Path, frame_limit: usize) -> CursorImage {
     let frames: SmallVec<[_; 1]> = load_preview(path)?
         .into_iter()
+        .take(frame_limit)
         .map(|frame| {
             let delay = frame.delay();
             let mut buffer = frame.into_buffer();
