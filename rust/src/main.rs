@@ -841,10 +841,35 @@ impl Render for LibraryView {
                     .child(card().child(self.settings.clone())),
             );
         }
+        let system_actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("restore-preview")
+                    .label("恢复")
+                    .disabled(self.applying)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.change_system_scheme(SystemEdit::Restore, cx)
+                    })),
+            )
+            .children(
+                selected
+                    .as_ref()
+                    .filter(|scheme| !scheme.resource_only)
+                    .map(|scheme| {
+                        let scheme = scheme.clone();
+                        Button::new("apply-preview")
+                            .label("应用")
+                            .disabled(self.applying)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.change_system_scheme(SystemEdit::Apply(scheme.clone()), cx)
+                            }))
+                    }),
+            );
         let body = div()
             .id("scheme-library")
             .overflow_y_scroll()
-            .p_6()
             .flex()
             .flex_col()
             .gap_4()
@@ -886,7 +911,34 @@ impl Render for LibraryView {
                             })),
                     ),
             )
+            .children(
+                scheme_page.then(|| div().text_sm().child("选择、导入、预览并应用鼠标指针方案")),
+            )
             .children((self.page != DesktopPage::Settings).then(|| editor.flex_wrap()))
+            .children(scheme_page.then(|| {
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child("选择鼠标方案")
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            self.schemes
+                                .iter()
+                                .flatten()
+                                .enumerate()
+                                .map(|(index, scheme)| {
+                                    let key = scheme.key.clone();
+                                    Button::new(("scheme-picker", index))
+                                        .label(scheme.name.clone())
+                                        .selected(self.selected.as_ref() == Some(&key))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.select(key.clone(), cx)
+                                        }))
+                                }),
+                        ),
+                    )
+            }))
             .children((self.page == DesktopPage::Library).then(|| {
                 Button::new("online-library")
                     .label("打开在线资源库")
@@ -1024,7 +1076,7 @@ impl Render for LibraryView {
                         }),
                 ),
             )
-            .children((self.page != DesktopPage::Settings).then(|| {
+            .children((self.page == DesktopPage::Library).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -1033,7 +1085,7 @@ impl Render for LibraryView {
             }));
         let preview = scheme_page.then(|| {
             card()
-                .w(px(350.0))
+                .w(px(410.0))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -1052,6 +1104,13 @@ impl Render for LibraryView {
                         .items_center()
                         .children(self.preview.as_ref().map(preview_content)),
                 )
+                .children(
+                    self.selected_role
+                        .as_deref()
+                        .and_then(find_role)
+                        .map(|role| div().child(role.label)),
+                )
+                .child(system_actions)
         });
         shell.child(
             page.child(
