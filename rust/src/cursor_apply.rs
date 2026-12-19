@@ -99,9 +99,10 @@ pub const REG_SZ: u32 = 1;
 pub const REG_EXPAND_SZ: u32 = 2;
 pub const REG_DWORD: u32 = 4;
 
-pub const MIN_CURSOR_SIZE: u32 = 32;
+pub const MIN_CURSOR_SIZE: u32 = 1;
 pub const MAX_CURSOR_SIZE: u32 = 256;
 pub const CURSOR_SIZE_STEP: u32 = 16;
+const CURSOR_SIZE_LEVEL_BASE: u32 = 32;
 pub const DEFAULT_CURSOR_SIZE: u32 = 48;
 pub const DEFAULT_BROADCAST_TIMEOUT_MS: u32 = 120;
 pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -197,19 +198,23 @@ pub fn managed_registry_names() -> Vec<&'static str> {
     names
 }
 
-/// 规范化鼠标逻辑像素尺寸：钳位至 `[32, 256]` 并按 16px 步进采用 ties-to-even 舍入（与 Python 3 `round` 一致）。
+/// 保留 `CursorBaseSize` 的实际像素值，只限制到 Windows 支持的范围。
 pub fn normalize_cursor_size(pixels: Option<u32>, fallback: u32) -> u32 {
     let raw = pixels.unwrap_or(fallback);
-    let clamped = raw.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE);
-    let steps = (f64::from(clamped - MIN_CURSOR_SIZE) / f64::from(CURSOR_SIZE_STEP))
-        .round_ties_even() as u32;
-    MIN_CURSOR_SIZE + steps * CURSOR_SIZE_STEP
+    raw.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE)
 }
 
 /// 将像素尺寸映射为 `Software\Microsoft\Accessibility\CursorSize` 的 1..=15 档位。
 pub fn cursor_size_level(pixels: Option<u32>) -> u32 {
     let size = normalize_cursor_size(pixels, DEFAULT_CURSOR_SIZE);
-    (((size - MIN_CURSOR_SIZE) / CURSOR_SIZE_STEP) + 1).clamp(1, 15)
+    if size <= CURSOR_SIZE_LEVEL_BASE {
+        1
+    } else if size >= MAX_CURSOR_SIZE {
+        15
+    } else {
+        (((size - CURSOR_SIZE_LEVEL_BASE + CURSOR_SIZE_STEP / 2) / CURSOR_SIZE_STEP) + 1)
+            .clamp(1, 15)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2755,19 +2760,25 @@ mod tests {
     }
 
     #[test]
-    fn cursor_size_is_clamped_and_rounded_matching_python() {
+    fn cursor_size_preserves_pixels_and_maps_settings_level() {
         assert_eq!(normalize_cursor_size(None, DEFAULT_CURSOR_SIZE), 48);
-        assert_eq!(normalize_cursor_size(Some(1), DEFAULT_CURSOR_SIZE), 32);
-        assert_eq!(normalize_cursor_size(Some(40), DEFAULT_CURSOR_SIZE), 32); // 0.5 -> even 0
-        assert_eq!(normalize_cursor_size(Some(56), DEFAULT_CURSOR_SIZE), 64); // 1.5 -> even 2
-        assert_eq!(normalize_cursor_size(Some(70), DEFAULT_CURSOR_SIZE), 64);
-        assert_eq!(normalize_cursor_size(Some(72), DEFAULT_CURSOR_SIZE), 64); // 2.5 -> even 2
-        assert_eq!(normalize_cursor_size(Some(88), DEFAULT_CURSOR_SIZE), 96); // 3.5 -> even 4
+        assert_eq!(normalize_cursor_size(Some(1), DEFAULT_CURSOR_SIZE), 1);
+        assert_eq!(normalize_cursor_size(Some(40), DEFAULT_CURSOR_SIZE), 40);
+        assert_eq!(normalize_cursor_size(Some(56), DEFAULT_CURSOR_SIZE), 56);
+        assert_eq!(normalize_cursor_size(Some(70), DEFAULT_CURSOR_SIZE), 70);
+        assert_eq!(normalize_cursor_size(Some(72), DEFAULT_CURSOR_SIZE), 72);
+        assert_eq!(normalize_cursor_size(Some(88), DEFAULT_CURSOR_SIZE), 88);
         assert_eq!(normalize_cursor_size(Some(999), DEFAULT_CURSOR_SIZE), 256);
 
+        assert_eq!(cursor_size_level(Some(1)), 1);
+        assert_eq!(cursor_size_level(Some(16)), 1);
+        assert_eq!(cursor_size_level(Some(17)), 1);
         assert_eq!(cursor_size_level(Some(32)), 1);
+        assert_eq!(cursor_size_level(Some(39)), 1);
+        assert_eq!(cursor_size_level(Some(40)), 2);
         assert_eq!(cursor_size_level(Some(48)), 2);
         assert_eq!(cursor_size_level(Some(64)), 3);
+        assert_eq!(cursor_size_level(Some(255)), 15);
         assert_eq!(cursor_size_level(Some(256)), 15);
     }
 
@@ -3516,7 +3527,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(svc.get_current_cursor_size(), 64);
+        assert_eq!(svc.get_current_cursor_size(), 70);
         assert_eq!(reg.accessibility_size(), Some(3));
         assert_eq!(svc.cursor_scheme_token().unwrap(), token_before);
 
@@ -3576,7 +3587,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.rollback, RollbackOutcome::Succeeded);
         assert!(!err.state_uncertain);
-        assert_eq!(svc.get_current_cursor_size(), 64);
+        assert_eq!(svc.get_current_cursor_size(), 70);
         assert_eq!(reg.accessibility_size(), Some(3));
         assert!(!state.uncertain_flag());
     }

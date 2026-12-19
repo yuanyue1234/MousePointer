@@ -19,6 +19,7 @@ use mousepointer::cursor_apply::find_role;
 use mousepointer::cursor_apply::{
     ApplyOptions, CURSOR_SIZE_STEP, CursorApplyService, CursorStateStore, CursorStoragePaths,
     JsonSettingsStateStore, MAX_CURSOR_SIZE, MIN_CURSOR_SIZE, RestoreOptions, SetSizeOptions,
+    cursor_size_level,
 };
 use mousepointer::editor::set_role;
 use mousepointer::exporter::{export_scheme_exe, export_zip};
@@ -851,6 +852,64 @@ impl Render for PreviewView {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let action = args.next();
+    if action.as_deref() == Some(OsStr::new("--get")) {
+        if args.next().is_some() {
+            eprintln!("用法：MousePointer_Rust_Portable.exe --get");
+            std::process::exit(2);
+        }
+        let paths = match CursorStoragePaths::default_from_env() {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("读取鼠标大小失败：{error}");
+                std::process::exit(1);
+            }
+        };
+        let service = CursorApplyService::new_win32(paths);
+        let size = service.get_current_cursor_size();
+        println!(
+            "CursorBaseSize={size}; CursorSize={}",
+            cursor_size_level(Some(size))
+        );
+        return;
+    }
+    if action.as_deref() == Some(OsStr::new("--set")) {
+        let raw = match args.next().and_then(|value| value.into_string().ok()) {
+            Some(raw) => raw,
+            None => {
+                eprintln!("用法：MousePointer_Rust_Portable.exe --set <1-256>");
+                std::process::exit(2);
+            }
+        };
+        if args.next().is_some() {
+            eprintln!("用法：MousePointer_Rust_Portable.exe --set <1-256>");
+            std::process::exit(2);
+        }
+        let requested = match raw.parse::<u32>() {
+            Ok(value) => value.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE),
+            Err(_) => {
+                eprintln!("鼠标大小必须是 1-256 的整数");
+                std::process::exit(2);
+            }
+        };
+        let paths = match CursorStoragePaths::default_from_env() {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("设置鼠标大小失败：{error}");
+                std::process::exit(1);
+            }
+        };
+        let service = CursorApplyService::new_win32(paths);
+        if let Err(error) = service.set_system_cursor_size(requested, SetSizeOptions::default()) {
+            eprintln!("设置鼠标大小失败：{error}");
+            std::process::exit(1);
+        }
+        let size = service.get_current_cursor_size();
+        println!(
+            "CursorBaseSize={size}; CursorSize={}",
+            cursor_size_level(Some(size))
+        );
+        return;
+    }
     if action.is_none()
         && let Ok(exe) = std::env::current_exe()
     {

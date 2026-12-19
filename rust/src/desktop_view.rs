@@ -651,8 +651,7 @@ impl LibraryView {
             .and_then(|s| s.cursor_size_pixels)
             .or_else(|| self.active.as_ref().and_then(|s| s.base_size))
             .unwrap_or(48);
-        let step =
-            (size.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE) - MIN_CURSOR_SIZE) / CURSOR_SIZE_STEP + 1;
+        let step = mousepointer::cursor_apply::cursor_size_level(Some(size));
         let resize = |id, label, target| {
             Button::new(id)
                 .label(label)

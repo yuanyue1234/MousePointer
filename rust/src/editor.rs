@@ -1,5 +1,5 @@
 use crate::{
-    cursor_apply::{normalize_cursor_size, sha256_hex},
+    cursor_apply::sha256_hex,
     import_workflow::materialize_image,
     importer,
     inf::CURSOR_SCHEME_ORDER,
@@ -64,10 +64,10 @@ pub fn set_size(
     expected_revision: u64,
     pixels: u32,
 ) -> io::Result<SchemeSnapshot> {
-    if normalize_cursor_size(Some(pixels), pixels) != pixels {
+    if !(1..=256).contains(&pixels) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "指针大小必须在 32 至 256 之间，步进为 16",
+            "指针大小必须在 1 至 256 之间",
         ));
     }
     let mut snapshot = load_current(library, key, expected_revision)?;
@@ -300,8 +300,9 @@ mod tests {
         );
         assert!(edit_pool(&library, "test", assigned.revision, &[], true).is_err());
         assert!(set_size(&library, "test", assigned.revision, 48).is_err());
-        assert!(set_size(&library, "test", pool.revision, 40).is_err());
-        let resized = set_size(&library, "test", pool.revision, 80).unwrap();
+        let resized_small = set_size(&library, "test", pool.revision, 40).unwrap();
+        assert_eq!(resized_small.manifest["cursor_size_pixels"], json!(40));
+        let resized = set_size(&library, "test", resized_small.revision, 80).unwrap();
         assert_eq!(resized.extras, pool.extras);
         let cleared = edit_pool(&library, "test", resized.revision, &[], true).unwrap();
         assert!(cleared.extras.is_empty());

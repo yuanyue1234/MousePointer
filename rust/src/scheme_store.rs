@@ -687,18 +687,18 @@ fn validate_cursor_size_pixels(manifest: &Map<String, Value>) -> Result<(), Sche
         Some(Value::Number(n)) => {
             let Some(size) = n.as_u64() else {
                 return Err(SchemeError::Manifest(
-                    "方案 cursor_size_pixels 必须是 32 到 256 之间、步进为 16 的整数".to_owned(),
+                    "方案 cursor_size_pixels 必须是 1 到 256 之间的整数".to_owned(),
                 ));
             };
-            if !(32..=256).contains(&size) || (size - 32) % 16 != 0 {
+            if !(1..=256).contains(&size) {
                 return Err(SchemeError::Manifest(
-                    "方案 cursor_size_pixels 必须是 32 到 256 之间、步进为 16 的整数".to_owned(),
+                    "方案 cursor_size_pixels 必须是 1 到 256 之间的整数".to_owned(),
                 ));
             }
             Ok(())
         }
         Some(_) => Err(SchemeError::Manifest(
-            "方案 cursor_size_pixels 必须是 32 到 256 之间、步进为 16 的整数".to_owned(),
+            "方案 cursor_size_pixels 必须是 1 到 256 之间的整数".to_owned(),
         )),
     }
 }
@@ -1693,8 +1693,8 @@ mod tests {
         assert!(saved.source_files.contains_key(&saved.extras[0]));
         assert_eq!(saved.manifest.get("cursor_size_pixels"), Some(&json!(48)));
 
-        // Invalid cursor_size_pixels on a fresh scheme leaves no leftover directory.
-        manifest.insert("cursor_size_pixels".to_owned(), json!(40));
+        // Out-of-range cursor_size_pixels on a fresh scheme leaves no leftover directory.
+        manifest.insert("cursor_size_pixels".to_owned(), json!(0));
         let bad_size = commit_prepared_scheme(
             &library,
             "bad-size",
