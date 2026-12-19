@@ -29,6 +29,11 @@ fn panel() -> Div {
 }
 
 fn glyph(symbol: &'static str) -> Div {
+    if symbol == "\u{e838}" {
+        return div().child(gpui_kit::component::Icon::new(
+            gpui_kit::assets::IconName::Folder,
+        ));
+    }
     div()
         .font_family("Segoe MDL2 Assets")
         .text_size(px(16.))
@@ -91,9 +96,14 @@ impl Render for LibraryView {
                     }
                     let mut row = div().rounded_md().flex().items_center();
                     if selected {
-                        row = row
-                            .bg(rgb(0xe5eaf1))
-                            .child(div().w(px(3.)).h(px(16.)).bg(rgb(0x508cff)).rounded_full());
+                        row = row.bg(rgb(0xe5eaf1)).child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(3.))
+                                .h(px(16.))
+                                .bg(rgb(0x508cff))
+                                .rounded_full(),
+                        );
                     }
                     if page == DesktopPage::Settings {
                         row = row.mt_auto();
@@ -111,35 +121,40 @@ impl Render for LibraryView {
                     .overflow_y_scroll()
                     .child(self.switching.clone()),
             ),
-            DesktopPage::Settings => div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(heading("设置"))
-                .child(
-                    panel().child(
-                        Checkbox::new("start-login")
-                            .label("登录 Windows 时后台启动")
-                            .checked(self.starts_at_login)
-                            .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                                match set_start_at_login(*enabled) {
-                                    Ok(()) => view.starts_at_login = *enabled,
-                                    Err(e) => view.status = Some(e.to_string()),
-                                }
-                                cx.notify();
+            DesktopPage::Settings => div().size_full().child(
+                div()
+                    .id("settings-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(heading("设置"))
+                    .child(
+                        panel().child(
+                            Checkbox::new("start-login")
+                                .label("登录 Windows 时后台启动")
+                                .checked(self.starts_at_login)
+                                .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                                    match set_start_at_login(*enabled) {
+                                        Ok(()) => view.starts_at_login = *enabled,
+                                        Err(e) => view.status = Some(e.to_string()),
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(panel().child(self.settings.clone()))
+                    .child(
+                        Button::new("reset")
+                            .label("恢复 Windows 默认指针")
+                            .disabled(self.applying)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.change_system_scheme(SystemEdit::Reset, cx)
                             })),
-                    ),
-                )
-                .child(panel().child(self.settings.clone()))
-                .child(
-                    Button::new("reset")
-                        .label("恢复 Windows 默认指针")
-                        .disabled(self.applying)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.change_system_scheme(SystemEdit::Reset, cx)
-                        })),
-                )
-                .children(self.status.clone().map(hint)),
+                    )
+                    .children(self.status.clone().map(hint)),
+            ),
         };
         div()
             .flex()
@@ -165,7 +180,7 @@ impl Render for LibraryView {
 }
 
 impl LibraryView {
-    fn current(&self) -> Option<SchemeSummary> {
+    pub(super) fn current(&self) -> Option<SchemeSummary> {
         self.schemes
             .iter()
             .flatten()

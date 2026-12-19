@@ -11,7 +11,7 @@ use winreg::{
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_NAME: &str = "鼠标指针配置管理器";
 const LEGACY_STARTUP_NAME: &str = "MouseCursorThemeBuilder";
-pub const MANAGER_WINDOW: &str = "鼠标指针管理器";
+pub const MANAGER_WINDOW: &str = "鼠标指针配置管理器";
 
 pub struct ManagerInstance(*mut c_void);
 

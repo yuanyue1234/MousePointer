@@ -771,7 +771,7 @@ impl Render for SwitchingView {
                         .items_center()
                         .child(self.heading(Mode::Timer, "计时切换", cx))
                         .child("每")
-                        .child(div().w(px(76.0)).child(NumberInput::new(&self.interval)))
+                        .child(div().w(px(122.0)).child(NumberInput::new(&self.interval)))
                         .child(div().w(px(90.0)).child(Select::new(&self.unit)))
                         .child(div().w(px(156.0)).child(Select::new(&self.order)))
                         .children((self.mode == Some(Mode::Timer)).then(|| {
