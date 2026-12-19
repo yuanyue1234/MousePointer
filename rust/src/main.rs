@@ -205,6 +205,63 @@ impl SchemeEdit {
 
 impl LibraryView {
     fn new(window: &mut Window, cx: &mut Context<Self>, system_gate: Arc<Mutex<()>>) -> Self {
+        // Explorer may have handed an INF to a second process while we were inactive.
+        cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() || view.applying {
+                return;
+            }
+            let previous = view.schemes.as_ref().ok().cloned();
+            let scan = cx.background_spawn(async {
+                configured_library().and_then(|path| read_library(&path))
+            });
+            cx.spawn(async move |view, cx| {
+                let Ok(schemes) = scan.await else { return };
+                if previous.as_ref() == Some(&schemes) {
+                    return;
+                }
+                let _ = view.update(cx, |view, cx| {
+                    if view.applying || view.schemes.as_ref().ok() != previous.as_ref() {
+                        return;
+                    }
+                    let imported = schemes.iter().find(|s| {
+                        previous
+                            .as_ref()
+                            .is_some_and(|list| !list.iter().any(|old| old.key == s.key))
+                    });
+                    if let Some(scheme) = imported {
+                        view.status = Some(format!("已载入：{}", scheme.name));
+                    }
+                    let selected = imported
+                        .map(|s| s.key.clone())
+                        .or_else(|| {
+                            view.selected
+                                .as_ref()
+                                .filter(|key| schemes.iter().any(|s| &s.key == *key))
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            schemes
+                                .iter()
+                                .find(|s| !s.resource_only)
+                                .or(schemes.first())
+                                .map(|s| s.key.clone())
+                        });
+                    let old = view.current();
+                    view.resources.invalidate();
+                    view.schemes = Ok(schemes);
+                    if let Some(key) = selected {
+                        if old != view.current() || view.selected.as_ref() != Some(&key) {
+                            view.select_with_role(key, view.selected_role.clone(), cx);
+                        }
+                    } else {
+                        view.reload();
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        })
+        .detach();
         let uncertain = CursorStoragePaths::default_from_env()
             .ok()
             .and_then(|paths| {
@@ -766,22 +823,27 @@ fn main() {
     }
     let background =
         matches!(action.as_deref(), Some(action) if action == "--background" || action == "--tray");
-    let import_status = if action.as_deref() == Some(OsStr::new("--import-inf")) {
+    let (import_status, imported_key) = if action.as_deref() == Some(OsStr::new("--import-inf")) {
         let path = args.next().map(PathBuf::from);
-        Some(match path {
+        let (message, key) = match path {
             Some(path) => import_selection(vec![path], &AtomicBool::new(false))
-                .map(|(message, _)| message)
-                .unwrap_or_else(|error| error),
-            None => "缺少 INF 文件路径".to_owned(),
-        })
+                .unwrap_or_else(|error| (error, None)),
+            None => ("缺少 INF 文件路径".to_owned(), None),
+        };
+        (Some(message), key)
     } else {
-        None
+        (None, None)
     };
     let _instance = match acquire_manager_instance() {
         Ok(Some(instance)) => instance,
         Ok(None) => {
             if !background {
                 show_running_manager();
+                if imported_key.is_none()
+                    && let Some(error) = import_status
+                {
+                    mousepointer::windows::show_scheme_install_result(&error, true);
+                }
             }
             return;
         }
@@ -826,7 +888,9 @@ fn main() {
                     }
                     cx.new(|cx| {
                         let mut view = LibraryView::new(window, cx, view_gate);
-                        if let Some(scheme) = view
+                        if let Some(key) = imported_key {
+                            view.select(key.into(), cx);
+                        } else if let Some(scheme) = view
                             .schemes
                             .iter()
                             .flatten()
