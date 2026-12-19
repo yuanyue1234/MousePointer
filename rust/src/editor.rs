@@ -1,4 +1,5 @@
 use crate::{
+    cursor_apply::{normalize_cursor_size, sha256_hex},
     import_workflow::materialize_image,
     importer,
     inf::CURSOR_SCHEME_ORDER,
@@ -6,25 +7,22 @@ use crate::{
     scheme_store::{SchemeSnapshot, commit_prepared_scheme, load_scheme},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-pub fn set_role(
-    library: &Path,
-    key: &str,
-    expected_revision: u64,
-    role: &str,
-    source: Option<&Path>,
-) -> io::Result<SchemeSnapshot> {
-    if !CURSOR_SCHEME_ORDER.contains(&role) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "无效指针角色"));
-    }
-    let mut snapshot = load_scheme(library, key, CURSOR_SCHEME_ORDER).map_err(io::Error::other)?;
+fn load_current(library: &Path, key: &str, expected_revision: u64) -> io::Result<SchemeSnapshot> {
+    let snapshot = load_scheme(library, key, CURSOR_SCHEME_ORDER).map_err(io::Error::other)?;
     if snapshot.revision != expected_revision {
         return Err(io::Error::other("方案已更新，请刷新后重试"));
     }
-    if source.is_none() && !snapshot.files.contains_key(role) {
-        return Ok(snapshot);
-    }
+    Ok(snapshot)
+}
+
+fn stage_resources(snapshot: &SchemeSnapshot) -> io::Result<tempfile::TempDir> {
     let stage = tempfile::tempdir()?;
     let paths: BTreeSet<_> = snapshot
         .files
@@ -40,6 +38,137 @@ pub fn set_role(
         }
         fs::copy(snapshot.scheme_dir.join(relative), target)?;
     }
+    Ok(stage)
+}
+
+fn commit(
+    library: &Path,
+    snapshot: &SchemeSnapshot,
+    prepared: &Path,
+) -> io::Result<SchemeSnapshot> {
+    commit_prepared_scheme(
+        library,
+        &snapshot.key,
+        prepared,
+        &snapshot.manifest,
+        CURSOR_SCHEME_ORDER,
+        Some(snapshot.revision),
+        Duration::from_secs(5),
+    )
+    .map_err(io::Error::other)
+}
+
+pub fn set_size(
+    library: &Path,
+    key: &str,
+    expected_revision: u64,
+    pixels: u32,
+) -> io::Result<SchemeSnapshot> {
+    if normalize_cursor_size(Some(pixels), pixels) != pixels {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "指针大小必须在 32 至 256 之间，步进为 16",
+        ));
+    }
+    let mut snapshot = load_current(library, key, expected_revision)?;
+    if snapshot.manifest.get("cursor_size_pixels") == Some(&json!(pixels)) {
+        return Ok(snapshot);
+    }
+    snapshot
+        .manifest
+        .insert("cursor_size_pixels".into(), json!(pixels));
+    commit(library, &snapshot, &snapshot.scheme_dir)
+}
+
+pub fn edit_pool(
+    library: &Path,
+    key: &str,
+    expected_revision: u64,
+    paths: &[PathBuf],
+    clear: bool,
+) -> io::Result<SchemeSnapshot> {
+    let mut snapshot = load_current(library, key, expected_revision)?;
+    if clear {
+        if !paths.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "清空资源时不能同时添加文件",
+            ));
+        }
+        if snapshot.extras.is_empty() {
+            return Ok(snapshot);
+        }
+        snapshot
+            .source_files
+            .retain(|target, _| snapshot.files.values().any(|path| path == target));
+        snapshot
+            .manifest
+            .insert("source_files".into(), json!(snapshot.source_files));
+        snapshot.manifest.insert("extras".into(), json!([]));
+        return commit(library, &snapshot, &snapshot.scheme_dir);
+    }
+    if paths.is_empty() {
+        return Ok(snapshot);
+    }
+    let stage = stage_resources(&snapshot)?;
+    let incoming = tempfile::Builder::new()
+        .prefix("pool-")
+        .tempdir_in(stage.path())?;
+    let mut fingerprints = BTreeSet::new();
+    for path in &snapshot.extras {
+        fingerprints.insert(sha256_hex(&fs::read(stage.path().join(path))?));
+    }
+    let original_len = snapshot.extras.len();
+    for (index, path) in paths.iter().enumerate() {
+        let reason = importer::resource_filter_reason(path);
+        if !reason.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}：{reason}", path.display()),
+            ));
+        }
+        let extension = importer::lower_extension(path).unwrap_or_default();
+        let target = incoming.path().join(format!("{index}{extension}"));
+        fs::copy(path, &target)?;
+        if importer::is_cursor_resource_ext(&extension) {
+            validate_cursor_file(&target)?;
+        } else {
+            materialize_image(&target, "Arrow")?;
+        }
+        if fingerprints.insert(sha256_hex(&fs::read(&target)?)) {
+            snapshot.extras.push(
+                target
+                    .strip_prefix(stage.path())
+                    .expect("staged pool resource")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    if snapshot.extras.len() == original_len {
+        return Ok(snapshot);
+    }
+    snapshot
+        .manifest
+        .insert("extras".into(), json!(snapshot.extras));
+    commit(library, &snapshot, stage.path())
+}
+
+pub fn set_role(
+    library: &Path,
+    key: &str,
+    expected_revision: u64,
+    role: &str,
+    source: Option<&Path>,
+) -> io::Result<SchemeSnapshot> {
+    if !CURSOR_SCHEME_ORDER.contains(&role) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "无效指针角色"));
+    }
+    let mut snapshot = load_current(library, key, expected_revision)?;
+    if source.is_none() && !snapshot.files.contains_key(role) {
+        return Ok(snapshot);
+    }
+    let stage = stage_resources(&snapshot)?;
     if let Some(path) = source {
         let reason = importer::replacement_resource_content_reason(path);
         if !reason.is_empty() {
@@ -102,7 +231,7 @@ pub fn set_role(
         keep_extra(&mut snapshot, old);
     }
     snapshot.hotspots.remove(role);
-    let mut manifest = snapshot.manifest;
+    let manifest = &mut snapshot.manifest;
     manifest.insert("files".into(), json!(snapshot.files));
     manifest.insert("extras".into(), json!(snapshot.extras));
     manifest.insert("source_files".into(), json!(snapshot.source_files));
@@ -111,16 +240,7 @@ pub fn set_role(
         "resource_only".into(),
         Value::Bool(snapshot.files.is_empty()),
     );
-    commit_prepared_scheme(
-        library,
-        key,
-        stage.path(),
-        &manifest,
-        CURSOR_SCHEME_ORDER,
-        Some(expected_revision),
-        Duration::from_secs(5),
-    )
-    .map_err(io::Error::other)
+    commit(library, &snapshot, stage.path())
 }
 
 fn keep_extra(snapshot: &mut SchemeSnapshot, old: String) {
@@ -133,6 +253,69 @@ fn keep_extra(snapshot: &mut SchemeSnapshot, old: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_edits_and_size_are_atomic_and_preserve_role_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("schemes");
+        let initial = crate::scheme_store::create_scheme(
+            &library,
+            "test",
+            "示例",
+            CURSOR_SCHEME_ORDER,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let arrow = root.path().join("arrow.png");
+        let spare = root.path().join("spare.png");
+        image::RgbaImage::new(2, 2).save(&arrow).unwrap();
+        image::RgbaImage::new(3, 3).save(&spare).unwrap();
+        let assigned = set_role(&library, "test", initial.revision, "Arrow", Some(&arrow)).unwrap();
+        let bad = root.path().join("broken.cur");
+        fs::write(&bad, b"invalid").unwrap();
+        assert!(
+            edit_pool(
+                &library,
+                "test",
+                assigned.revision,
+                &[spare.clone(), bad],
+                false
+            )
+            .is_err()
+        );
+        let pool = edit_pool(
+            &library,
+            "test",
+            assigned.revision,
+            &[spare.clone(), spare.clone()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(pool.extras.len(), 1);
+        assert_eq!(
+            edit_pool(&library, "test", pool.revision, &[spare], false)
+                .unwrap()
+                .revision,
+            pool.revision
+        );
+        assert!(edit_pool(&library, "test", assigned.revision, &[], true).is_err());
+        assert!(set_size(&library, "test", assigned.revision, 48).is_err());
+        assert!(set_size(&library, "test", pool.revision, 40).is_err());
+        let resized = set_size(&library, "test", pool.revision, 80).unwrap();
+        assert_eq!(resized.extras, pool.extras);
+        let cleared = edit_pool(&library, "test", resized.revision, &[], true).unwrap();
+        assert!(cleared.extras.is_empty());
+        assert_eq!(cleared.manifest["cursor_size_pixels"], json!(80));
+        assert_eq!(cleared.files, assigned.files);
+        assert_eq!(cleared.source_files, assigned.source_files);
+        assert_eq!(cleared.manifest["order"], assigned.manifest["order"]);
+        assert_eq!(
+            set_size(&library, "test", cleared.revision, 80)
+                .unwrap()
+                .revision,
+            cleared.revision
+        );
+    }
 
     #[test]
     fn replacement_and_clear_preserve_displaced_cursor_bytes() {
