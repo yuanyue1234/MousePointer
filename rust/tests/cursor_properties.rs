@@ -1,4 +1,5 @@
 use mousepointer::cursor_codec::{parse_ani, parse_cur_entries, rewrite_cur_hotspot_bytes};
+use mousepointer::cursor_apply::{cursor_size_level, normalize_cursor_size};
 use proptest::prelude::*;
 
 proptest! {
@@ -36,5 +37,13 @@ proptest! {
             prop_assert!(entry.hotspot_x < entry.width);
             prop_assert!(entry.hotspot_y < entry.height);
         }
+    }
+
+    #[test]
+    fn cursor_size_keeps_requested_pixels_and_validates_the_windows_level(
+        size in 1u32..=256,
+    ) {
+        prop_assert_eq!(normalize_cursor_size(Some(size), 48), size);
+        prop_assert!((1..=15).contains(&cursor_size_level(Some(size))));
     }
 }
