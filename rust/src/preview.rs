@@ -15,6 +15,20 @@ pub fn load_preview(path: &Path) -> io::Result<Vec<Frame>> {
     decode_preview(&read_cursor(path)?)
 }
 
+/// Thumbnail grids only need the first displayed frame, including ANI sequence remapping.
+pub fn load_thumbnail(path: &Path) -> io::Result<RgbaImage> {
+    let bytes = read_cursor(path)?;
+    if !is_ani_data(&bytes) {
+        return decode_icon(&bytes);
+    }
+    let metadata = parse_ani(&bytes).map_err(invalid_cursor)?;
+    let step = metadata
+        .playback_steps()
+        .into_iter()
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "动画中没有可播放的帧"))?;
+    decode_icon(metadata.frames[step.frame_index])
+}
 pub fn validate_cursor_file(path: &Path) -> io::Result<()> {
     let bytes = read_cursor(path)?;
     if is_ani_data(&bytes) {

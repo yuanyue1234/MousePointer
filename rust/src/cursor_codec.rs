@@ -810,6 +810,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_ani_size_including_riff_header_preserves_playback_and_bounds() {
+        let mut ani = build_ani(&[build_cur(&[(160, 160, 0, 0)]), build_cur(&[(32, 32, 3, 5)])]);
+        let expected = parse_ani(&ani).unwrap().playback_steps();
+        let full_size = ani.len() as u32;
+        ani[4..8].copy_from_slice(&full_size.to_le_bytes());
+        assert_eq!(parse_ani(&ani).unwrap().playback_steps(), expected);
+        ani.pop();
+        assert!(parse_ani(&ani).is_err());
+    }
+
+    #[test]
     fn ani_validation_rejects_malformed_containers_and_metadata() {
         assert!(parse_ani(b"RIFF\x04\x00\x00\x00ACON").is_err()); // missing anih
         assert!(parse_ani(b"NOTR\x04\x00\x00\x00ACON").is_err());
