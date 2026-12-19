@@ -54,6 +54,65 @@ enum DesktopPage {
     Settings,
 }
 
+#[derive(Default)]
+struct RoleSelection {
+    selected: Option<String>,
+    hovered: Option<&'static str>,
+}
+
+enum RoleEvent {
+    Enter,
+    Leave,
+    Select,
+}
+
+impl RoleSelection {
+    fn preview(&self) -> Option<&str> {
+        self.hovered.or(self.selected.as_deref())
+    }
+
+    fn update(&mut self, role: &'static str, event: RoleEvent) {
+        match event {
+            RoleEvent::Select => {
+                self.selected = Some(role.into());
+                self.hovered = None;
+            }
+            RoleEvent::Enter => self.hovered = Some(role),
+            RoleEvent::Leave if self.hovered == Some(role) => self.hovered = None,
+            RoleEvent::Leave => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::{CURSOR_SCHEME_ORDER, RoleEvent, RoleSelection};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn passing_over_rows_never_redirects_replacement(
+            actions in prop::collection::vec((0..CURSOR_SCHEME_ORDER.len(), 0..3u8), 0..128)
+        ) {
+            let mut roles = RoleSelection::default();
+            let mut last_click = None;
+            for (i, action) in actions {
+                let role = CURSOR_SCHEME_ORDER[i];
+                let event = match action {
+                    0 => { last_click = Some(role); RoleEvent::Select },
+                    1 => RoleEvent::Enter,
+                    _ => RoleEvent::Leave,
+                };
+                roles.update(role, event);
+                prop_assert_eq!(roles.selected.as_deref(), last_click);
+                if action != 2 { prop_assert_eq!(roles.preview(), Some(role)); }
+            }
+            for role in CURSOR_SCHEME_ORDER { roles.update(role, RoleEvent::Leave); }
+            prop_assert_eq!(roles.preview(), last_click);
+        }
+    }
+}
+
 struct LibraryView {
     page: DesktopPage,
     resources: resource_view::ResourceState,
@@ -66,7 +125,7 @@ struct LibraryView {
     selected: Option<OsString>,
     preview: Option<CursorImage>,
     pending_preview: Option<Task<()>>,
-    selected_role: Option<String>,
+    roles: RoleSelection,
     preview_assets: BTreeMap<String, PathBuf>,
     thumbnails: BTreeMap<String, Arc<RenderImage>>,
     pool_images: BTreeMap<PathBuf, Arc<RenderImage>>,
@@ -251,7 +310,7 @@ impl LibraryView {
                     view.schemes = Ok(schemes);
                     if let Some(key) = selected {
                         if old != view.current() || view.selected.as_ref() != Some(&key) {
-                            view.select_with_role(key, view.selected_role.clone(), cx);
+                            view.select_with_role(key, view.roles.selected.clone(), cx);
                         }
                     } else {
                         view.reload();
@@ -276,7 +335,7 @@ impl LibraryView {
             selected: None,
             preview: None,
             pending_preview: None,
-            selected_role: None,
+            roles: RoleSelection::default(),
             preview_assets: BTreeMap::new(),
             pool_images: BTreeMap::new(),
             resource_pool: Vec::new(),
@@ -306,7 +365,7 @@ impl LibraryView {
         self.selected = None;
         self.preview = None;
         self.pending_preview = None;
-        self.selected_role = None;
+        self.roles = RoleSelection::default();
         self.preview_assets.clear();
         self.thumbnails.clear();
         self.resource_pool.clear();
@@ -469,7 +528,7 @@ impl LibraryView {
                     Ok(EditResult::Saved(key)) => {
                         let role = (view.selected.as_ref().and_then(|key| key.to_str())
                             == Some(&key))
-                        .then(|| view.selected_role.clone())
+                        .then(|| view.roles.selected.clone())
                         .flatten();
                         view.reload();
                         view.select_with_role(key.into(), role, cx);
@@ -512,7 +571,7 @@ impl LibraryView {
         self.selected = Some(key.clone());
         self.thumbnails.clear();
         self.preview = None;
-        self.selected_role = None;
+        self.roles = RoleSelection::default();
         self.preview_assets.clear();
         self.resource_pool.clear();
         self.pool_images.clear();
@@ -570,7 +629,7 @@ impl LibraryView {
                             })
                             .unwrap_or_else(|| "Arrow".to_owned());
                         let path = view.preview_assets.get(&role).cloned();
-                        view.selected_role = Some(role);
+                        view.roles.selected = Some(role);
                         if let Some(path) = path {
                             return Some(cx.background_spawn(async move { render_preview(&path) }));
                         }
@@ -591,12 +650,21 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn preview_role(&mut self, role: String, cx: &mut Context<Self>) {
-        if self.selected_role.as_ref() == Some(&role) {
+    fn role_event(&mut self, role: &'static str, event: RoleEvent, cx: &mut Context<Self>) {
+        if self.selected.is_none() || self.roles.selected.is_none() {
             return;
         }
-        let path = self.preview_assets.get(&role).cloned();
-        self.selected_role = Some(role);
+        let previous = self.roles.preview().map(str::to_owned);
+        self.roles.update(role, event);
+        if previous.as_deref() == self.roles.preview() {
+            cx.notify();
+            return;
+        }
+        let path = self
+            .roles
+            .preview()
+            .and_then(|key| self.preview_assets.get(key))
+            .cloned();
         self.preview = None;
         self.pending_preview = None;
         let Some(path) = path else {

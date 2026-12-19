@@ -286,7 +286,7 @@ impl LibraryView {
             .flex_shrink_0()
             .on_drop(cx.listener(|view, files: &ExternalPaths, _, cx| {
                 if let [path] = files.0.as_slice()
-                    && let Some((scheme, role)) = view.current().zip(view.selected_role.clone())
+                    && let Some((scheme, role)) = view.current().zip(view.roles.selected.clone())
                     && path.extension().is_some_and(|ext| {
                         matches!(
                             ext.to_string_lossy().to_lowercase().as_str(),
@@ -342,7 +342,7 @@ impl LibraryView {
                             .enumerate()
                             .map(|(index, &role)| {
                                 let label = find_role(role).map_or(role, |r| r.label);
-                                let selected = self.selected_role.as_deref() == Some(role);
+                                let selected = self.roles.preview() == Some(role);
                                 let weak = cx.entity().downgrade();
                                 div()
                                     .id(("role", index))
@@ -352,15 +352,18 @@ impl LibraryView {
                                     .gap_3()
                                     .cursor_pointer()
                                     .on_hover(cx.listener(move |view, hover: &bool, _, cx| {
-                                        if *hover
-                                            && view.selected.is_some()
-                                            && !view.preview_assets.is_empty()
-                                        {
-                                            view.preview_role(role.into(), cx);
-                                        }
+                                        view.role_event(
+                                            role,
+                                            if *hover {
+                                                RoleEvent::Enter
+                                            } else {
+                                                RoleEvent::Leave
+                                            },
+                                            cx,
+                                        );
                                     }))
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.preview_role(role.into(), cx)
+                                        view.role_event(role, RoleEvent::Select, cx);
                                     }))
                                     .on_drop(cx.listener(
                                         move |view, files: &ExternalPaths, _, cx| {
@@ -539,7 +542,7 @@ impl LibraryView {
                             button.label(name)
                         };
                         button.on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some((s, role)) = view.current().zip(view.selected_role.clone())
+                            if let Some((s, role)) = view.current().zip(view.roles.selected.clone())
                             {
                                 view.edit(SchemeEdit::SetRole(s, role, Some(path.clone())), cx);
                             }
@@ -672,7 +675,7 @@ impl LibraryView {
                 .bg(rgb(if index < step { 0x508bff } else { 0xdbeafe }))
         }));
         let blocked = self.applying || scheme.as_ref().is_none_or(|s| s.resource_only);
-        let role = self.selected_role.as_deref().unwrap_or("Arrow");
+        let role = self.roles.preview().unwrap_or("Arrow");
         let path = self
             .preview_assets
             .get(role)
