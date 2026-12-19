@@ -2,11 +2,13 @@
 
 mod desktop_scheduler;
 mod desktop_settings;
+mod desktop_view;
+mod resource_view;
 mod tray;
 
 use gpui_kit::{
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::Button,
         checkbox::Checkbox,
         input::{Input, InputState},
@@ -54,6 +56,11 @@ enum DesktopPage {
 
 struct LibraryView {
     page: DesktopPage,
+    resources: resource_view::ResourceState,
+    expanded: bool,
+    naming: Option<bool>,
+    live_size: bool,
+    switching: Entity<desktop_settings::SwitchingView>,
     schemes: io::Result<Vec<SchemeSummary>>,
     active: Option<ActiveCursorScheme>,
     selected: Option<OsString>,
@@ -62,6 +69,7 @@ struct LibraryView {
     selected_role: Option<String>,
     preview_assets: BTreeMap<String, PathBuf>,
     thumbnails: BTreeMap<String, Arc<RenderImage>>,
+    pool_images: BTreeMap<PathBuf, Arc<RenderImage>>,
     resource_pool: Vec<PathBuf>,
     status: Option<String>,
     applying: bool,
@@ -76,6 +84,8 @@ struct LibraryView {
 
 enum SchemeEdit {
     Create(String),
+    Pool(SchemeSummary, Vec<PathBuf>, bool),
+    Size(SchemeSummary, u32),
     Rename(SchemeSummary, String),
     Delete(SchemeSummary),
     Undo(DeletedScheme),
@@ -124,6 +134,27 @@ impl SchemeEdit {
                 .ok_or_else(|| "无效方案标识".to_owned())
         };
         let result = match self {
+            Self::Pool(scheme, paths, clear) => {
+                return mousepointer::editor::edit_pool(
+                    &library,
+                    &scheme_key(&scheme)?,
+                    scheme.revision,
+                    &paths,
+                    clear,
+                )
+                .map(|snapshot| EditResult::Saved(snapshot.key))
+                .map_err(|e| e.to_string());
+            }
+            Self::Size(scheme, pixels) => {
+                return mousepointer::editor::set_size(
+                    &library,
+                    &scheme_key(&scheme)?,
+                    scheme.revision,
+                    pixels,
+                )
+                .map(|snapshot| EditResult::Saved(snapshot.key))
+                .map_err(|e| e.to_string());
+            }
             Self::Create(name) => {
                 let stamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -190,6 +221,7 @@ impl LibraryView {
             pending_preview: None,
             selected_role: None,
             preview_assets: BTreeMap::new(),
+            pool_images: BTreeMap::new(),
             resource_pool: Vec::new(),
             status: uncertain.then(|| "Windows 指针状态待确认，可以恢复备份。".to_owned()),
             applying: false,
@@ -199,6 +231,11 @@ impl LibraryView {
             cancel_import: None,
             starts_at_login: starts_at_login().unwrap_or(false),
             page: DesktopPage::Scheme,
+            resources: Default::default(),
+            expanded: false,
+            naming: None,
+            live_size: false,
+            switching: cx.new(|cx| desktop_settings::SwitchingView::new(window, cx)),
             thumbnails: BTreeMap::new(),
             system_gate,
             settings: cx.new(|cx| desktop_settings::SettingsView::new(window, cx)),
@@ -206,6 +243,7 @@ impl LibraryView {
     }
 
     fn reload(&mut self) {
+        self.resources.invalidate();
         self.schemes = configured_library().and_then(|path| read_library(&path));
         self.active = active_cursor_scheme().ok();
         self.selected = None;
@@ -215,6 +253,7 @@ impl LibraryView {
         self.preview_assets.clear();
         self.thumbnails.clear();
         self.resource_pool.clear();
+        self.pool_images.clear();
     }
 
     fn choose_import(&mut self, directory: bool, cx: &mut Context<Self>) {
@@ -228,32 +267,44 @@ impl LibraryView {
             multiple: !directory,
             prompt: Some("导入鼠标指针方案".into()),
         });
-        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                view.applying = false;
+                match result {
+                    Ok(Ok(Some(paths))) => view.import_paths(paths, cx),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => view.status = Some(error.to_string()),
+                    Err(error) => view.status = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.applying || paths.is_empty() {
+            return;
+        }
+        self.applying = true;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_import = Some(cancel.clone());
+        let work = cx.background_spawn(async move { import_selection(paths, &cancel) });
         self.pending_apply = Some(cx.spawn(async move |view, cx| {
-            let result = match request.await {
-                Ok(Ok(Some(paths))) => {
-                    executor
-                        .spawn(async move { import_selection(paths, &cancel).map(Some) })
-                        .await
-                }
-                Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
+            let result = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.applying = false;
                 view.cancel_import = None;
                 match result {
-                    Ok(Some((message, key))) => {
+                    Ok((message, key)) => {
                         view.reload();
                         if let Some(key) = key {
                             view.select(key.into(), cx);
                         }
                         view.status = Some(message);
                     }
-                    Ok(None) => {}
                     Err(error) => view.status = Some(format!("导入失败：{error}")),
                 }
                 cx.notify();
@@ -348,6 +399,10 @@ impl LibraryView {
             return;
         }
         self.applying = true;
+        let live = match &edit {
+            SchemeEdit::Size(_, size) if self.live_size => Some(*size),
+            _ => None,
+        };
         let work = cx.background_spawn(async move { edit.run() });
         self.pending_apply = Some(cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -361,6 +416,10 @@ impl LibraryView {
                         .flatten();
                         view.reload();
                         view.select_with_role(key.into(), role, cx);
+                        view.naming = None;
+                        if let Some(size) = live {
+                            view.change_system_scheme(SystemEdit::Resize(size), cx);
+                        }
                         "已保存方案".into()
                     }
                     Ok(EditResult::Deleted(deleted)) => {
@@ -371,7 +430,7 @@ impl LibraryView {
                     Ok(EditResult::Restored(key)) => {
                         view.reload();
                         view.deleted = None;
-                        view.selected = Some(key.into());
+                        view.select(key.into(), cx);
                         "已撤销删除".into()
                     }
                     Err(error) => format!("方案操作失败：{error}"),
@@ -392,14 +451,14 @@ impl LibraryView {
         preferred: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.settings.update(cx, |settings, cx| {
-            settings.select_key(key.to_str().map(str::to_owned), cx);
-        });
+        self.naming = None;
         self.selected = Some(key.clone());
+        self.thumbnails.clear();
         self.preview = None;
         self.selected_role = None;
         self.preview_assets.clear();
         self.resource_pool.clear();
+        self.pool_images.clear();
         let load = cx.background_spawn(async move {
             let key = key
                 .to_str()
@@ -411,18 +470,27 @@ impl LibraryView {
                 .files
                 .iter()
                 .filter_map(|(role, path)| {
-                    render_cursor(&snapshot.scheme_dir.join(path), 1)
-                        .ok()
+                    resource_view::thumbnail(&snapshot.scheme_dir.join(path))
                         .map(|image| (role.clone(), image))
                 })
                 .collect();
-            Ok::<_, io::Error>((snapshot, thumbnails))
+            let pool = snapshot
+                .extras
+                .iter()
+                .take(64)
+                .filter_map(|relative| {
+                    let path = snapshot.scheme_dir.join(relative);
+                    resource_view::thumbnail(&path).map(|image| (path, image))
+                })
+                .collect();
+            Ok::<_, io::Error>((snapshot, thumbnails, pool))
         });
         self.pending_preview = Some(cx.spawn(async move |entity, cx| {
             let result = load.await;
             let next = entity.update(cx, |view, cx| {
                 match result {
-                    Ok((snapshot, thumbnails)) => {
+                    Ok((snapshot, thumbnails, pool)) => {
+                        view.pool_images = pool;
                         view.thumbnails = thumbnails;
                         view.preview_assets = snapshot
                             .files
@@ -592,539 +660,6 @@ impl LibraryView {
     }
 }
 
-impl Render for LibraryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.schemes {
-            Ok(schemes) if schemes.is_empty() => vec![div().child("暂无鼠标指针方案")],
-            Ok(schemes) => schemes
-                .iter()
-                .enumerate()
-                .map(|(index, scheme)| {
-                    let detail = if scheme.resource_only {
-                        "仅资源".to_owned()
-                    } else {
-                        format!("{} 个鼠标状态", scheme.assigned_roles)
-                    };
-                    let key = scheme.key.clone();
-                    let selected = self.selected.as_ref() == Some(&key);
-                    let mut row = div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            Button::new(("scheme", index))
-                                .selected(selected)
-                                .label(scheme.name.clone())
-                                .on_click(
-                                    cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)),
-                                ),
-                        )
-                        .child(detail);
-                    if selected && !scheme.resource_only {
-                        let scheme = scheme.clone();
-                        row = row.child(
-                            Button::new(("apply", index))
-                                .label("应用")
-                                .disabled(self.applying)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.change_system_scheme(
-                                        SystemEdit::Apply(scheme.clone()),
-                                        cx,
-                                    );
-                                })),
-                        );
-                    }
-                    row
-                })
-                .collect(),
-            Err(error) => vec![div().child(format!("读取方案失败：{error}"))],
-        };
-        let selected = self.schemes.as_ref().ok().and_then(|schemes| {
-            schemes
-                .iter()
-                .find(|scheme| Some(&scheme.key) == self.selected.as_ref())
-                .cloned()
-        });
-        let mut editor = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(Input::new(&self.name_field))
-            .child(
-                Button::new("create")
-                    .label("新建")
-                    .disabled(self.applying)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let name = view.name_field.read(cx).value().to_string();
-                        view.edit(SchemeEdit::Create(name), cx);
-                    })),
-            );
-        if let Some(scheme) = selected.clone() {
-            let for_rename = scheme.clone();
-            let for_export = scheme.clone();
-            let for_gif = scheme.clone();
-            let for_installer = scheme.clone();
-            if let Some(role) = self.selected_role.clone() {
-                let for_replace = scheme.clone();
-                let for_remove = scheme.clone();
-                let remove_role = role.clone();
-                editor = editor
-                    .child(
-                        Button::new("set-role")
-                            .label("替换指针")
-                            .disabled(self.applying)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.choose_role_file(for_replace.clone(), role.clone(), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("remove-role")
-                            .label("清除角色")
-                            .disabled(
-                                self.applying || !self.preview_assets.contains_key(&remove_role),
-                            )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit(
-                                    SchemeEdit::SetRole(
-                                        for_remove.clone(),
-                                        remove_role.clone(),
-                                        None,
-                                    ),
-                                    cx,
-                                );
-                            })),
-                    );
-            }
-            editor = editor
-                .child(
-                    Button::new("export-zip")
-                        .label("导出 ZIP")
-                        .disabled(self.applying || scheme.resource_only)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.choose_export(for_export.clone(), ExportKind::Zip, cx);
-                        })),
-                )
-                .child(
-                    Button::new("export-gif")
-                        .label("导出 GIF")
-                        .disabled(self.applying || scheme.resource_only)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.choose_export(for_gif.clone(), ExportKind::Gif, cx)
-                        })),
-                )
-                .child(
-                    Button::new("export-scheme-exe")
-                        .label("生成方案安装包")
-                        .disabled(self.applying || scheme.resource_only)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.choose_export(for_installer.clone(), ExportKind::Installer, cx);
-                        })),
-                )
-                .child(
-                    Button::new("rename")
-                        .label("重命名")
-                        .disabled(self.applying)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let name = view.name_field.read(cx).value().to_string();
-                            view.edit(SchemeEdit::Rename(for_rename.clone(), name), cx);
-                        })),
-                )
-                .child(
-                    Button::new("delete")
-                        .label("移到回收区")
-                        .disabled(self.applying)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(SchemeEdit::Delete(scheme.clone()), cx);
-                        })),
-                );
-        }
-        if let Some(deleted) = self.deleted.clone() {
-            editor = editor.child(
-                Button::new("undo")
-                    .label("撤销删除")
-                    .disabled(self.applying)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit(SchemeEdit::Undo(deleted.clone()), cx);
-                    })),
-            );
-        }
-        editor = editor
-            .child(
-                Button::new("import-files")
-                    .label("导入文件")
-                    .disabled(self.applying)
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_import(false, cx))),
-            )
-            .child(
-                Button::new("import-folder")
-                    .label("导入文件夹")
-                    .disabled(self.applying)
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_import(true, cx))),
-            );
-        if let Some(cancel) = self.cancel_import.clone() {
-            editor = editor.child(
-                Button::new("cancel-import")
-                    .label("取消导入")
-                    .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
-            );
-        }
-        let nav = div()
-            .bg(rgb(0xeef2f8))
-            .w(px(108.0))
-            .flex_shrink_0()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(
-                [
-                    (DesktopPage::Scheme, "鼠标方案"),
-                    (DesktopPage::Library, "资源库"),
-                    (DesktopPage::Switching, "方案切换"),
-                    (DesktopPage::Settings, "设置"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, (page, label))| {
-                    let entry = div()
-                        .border_l_2()
-                        .border_color(rgb(if self.page == page {
-                            0x4c87f8
-                        } else {
-                            0xeef2f8
-                        }))
-                        .child(
-                            Button::new(("navigation", index))
-                                .label(label)
-                                .selected(self.page == page)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.page = page;
-                                    cx.notify();
-                                })),
-                        );
-                    if page == DesktopPage::Settings {
-                        entry.mt_auto()
-                    } else {
-                        entry
-                    }
-                }),
-            );
-        let shell = div()
-            .size_full()
-            .flex()
-            .bg(rgb(0xf4f7fa))
-            .text_color(rgb(0x171b22))
-            .child(nav);
-        let page = div()
-            .id("desktop-page")
-            .flex_1()
-            .min_w_0()
-            .overflow_y_scroll()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3();
-        let title = |label| div().text_xl().font_weight(FontWeight::BOLD).child(label);
-        let card = || {
-            div()
-                .bg(rgb(0xfcfdfe))
-                .border_1()
-                .border_color(rgb(0xe5eaf1))
-                .rounded_md()
-                .p_3()
-        };
-        let scheme_page = self.page == DesktopPage::Scheme;
-        if self.page == DesktopPage::Switching {
-            return shell.child(
-                page.child(title("方案切换"))
-                    .child(card().child(self.settings.clone())),
-            );
-        }
-        let system_actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                Button::new("restore-preview")
-                    .label("恢复")
-                    .disabled(self.applying)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.change_system_scheme(SystemEdit::Restore, cx)
-                    })),
-            )
-            .children(
-                selected
-                    .as_ref()
-                    .filter(|scheme| !scheme.resource_only)
-                    .map(|scheme| {
-                        let scheme = scheme.clone();
-                        Button::new("apply-preview")
-                            .label("应用")
-                            .disabled(self.applying)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.change_system_scheme(SystemEdit::Apply(scheme.clone()), cx)
-                            }))
-                    }),
-            );
-        let body = div()
-            .id("scheme-library")
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(title(if scheme_page {
-                        "鼠标方案"
-                    } else if self.page == DesktopPage::Library {
-                        "资源库"
-                    } else {
-                        "设置"
-                    }))
-                    .child(
-                        Button::new("restore")
-                            .label("恢复备份")
-                            .disabled(self.applying)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.change_system_scheme(SystemEdit::Restore, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("reset")
-                            .label("Windows 默认")
-                            .disabled(self.applying)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.change_system_scheme(SystemEdit::Reset, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .label("刷新")
-                            .disabled(self.applying)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.reload();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .children(
-                scheme_page.then(|| div().text_sm().child("选择、导入、预览并应用鼠标指针方案")),
-            )
-            .children((self.page != DesktopPage::Settings).then(|| editor.flex_wrap()))
-            .children(scheme_page.then(|| {
-                card()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child("选择鼠标方案")
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            self.schemes
-                                .iter()
-                                .flatten()
-                                .enumerate()
-                                .map(|(index, scheme)| {
-                                    let key = scheme.key.clone();
-                                    Button::new(("scheme-picker", index))
-                                        .label(scheme.name.clone())
-                                        .selected(self.selected.as_ref() == Some(&key))
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.select(key.clone(), cx)
-                                        }))
-                                }),
-                        ),
-                    )
-            }))
-            .children((self.page == DesktopPage::Library).then(|| {
-                Button::new("online-library")
-                    .label("打开在线资源库")
-                    .on_click(|_, _, cx| {
-                        cx.open_url("https://yuanyue1234.github.io/MousePointer/resources/")
-                    })
-            }))
-            .children((self.page == DesktopPage::Settings).then(|| {
-                Checkbox::new("starts-at-login")
-                    .label("登录 Windows 时后台启动")
-                    .checked(self.starts_at_login)
-                    .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                        match set_start_at_login(*enabled) {
-                            Ok(()) => view.starts_at_login = *enabled,
-                            Err(error) => view.status = Some(format!("无法更新自启动：{error}")),
-                        }
-                        cx.notify();
-                    }))
-            }))
-            .children(
-                self.status
-                    .as_ref()
-                    .map(|status| div().child(status.clone())),
-            )
-            .children(
-                self.active
-                    .as_ref()
-                    .and_then(|active| active.name.as_deref())
-                    .map(|name| div().child(format!("Windows 当前方案：{name}"))),
-            )
-            .children(
-                self.active
-                    .as_ref()
-                    .and_then(|active| active.base_size)
-                    .map(|size| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("smaller")
-                                    .label("−")
-                                    .disabled(self.applying || size <= MIN_CURSOR_SIZE)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.change_system_scheme(
-                                            SystemEdit::Resize(
-                                                size.saturating_sub(CURSOR_SIZE_STEP),
-                                            ),
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(format!("指针大小 {size}"))
-                            .child(
-                                Button::new("larger")
-                                    .label("+")
-                                    .disabled(self.applying || size >= MAX_CURSOR_SIZE)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.change_system_scheme(
-                                            SystemEdit::Resize(
-                                                size.saturating_add(CURSOR_SIZE_STEP),
-                                            ),
-                                            cx,
-                                        );
-                                    })),
-                            )
-                    }),
-            )
-            .children(
-                selected
-                    .zip(self.selected_role.clone())
-                    .filter(|_| !self.resource_pool.is_empty())
-                    .map(|(scheme, role)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(div().text_lg().child("素材池"))
-                            .child(div().flex().flex_wrap().gap_2().children(
-                                self.resource_pool.iter().enumerate().map(|(index, path)| {
-                                    let scheme = scheme.clone();
-                                    let role = role.clone();
-                                    let path = path.clone();
-                                    let label =
-                                        path.file_name().unwrap_or_default().to_string_lossy();
-                                    let label: String = label.chars().take(12).collect();
-                                    Button::new(("pool", index))
-                                        .label(label)
-                                        .tooltip("用作当前鼠标角色")
-                                        .disabled(self.applying)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.edit(
-                                                SchemeEdit::SetRole(
-                                                    scheme.clone(),
-                                                    role.clone(),
-                                                    Some(path.clone()),
-                                                ),
-                                                cx,
-                                            );
-                                        }))
-                                }),
-                            ))
-                    }),
-            )
-            .child(
-                div().grid().grid_cols(2).gap_3().children(
-                    CURSOR_SCHEME_ORDER
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, role)| {
-                            if !scheme_page || self.selected.is_none() {
-                                return None;
-                            }
-                            let name = (*role).to_owned();
-                            let label = find_role(role).map_or(*role, |role| role.label);
-                            Some(
-                                card()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .children(
-                                        self.thumbnails
-                                            .get(*role)
-                                            .map(|image| img(image.clone()).size(px(44.0))),
-                                    )
-                                    .child(
-                                        Button::new(("role", index))
-                                            .label(label)
-                                            .selected(self.selected_role.as_deref() == Some(*role))
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.preview_role(name.clone(), cx)
-                                            })),
-                                    ),
-                            )
-                        }),
-                ),
-            )
-            .children((self.page == DesktopPage::Library).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(content.into_iter().map(|row| card().child(row)))
-            }));
-        let preview = scheme_page.then(|| {
-            card()
-                .w(px(410.0))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(title("实时预览"))
-                .child(div().text_sm().child("选择左侧鼠标状态以查看预览"))
-                .child(
-                    div()
-                        .h(px(310.0))
-                        .bg(rgb(0xf4f8fc))
-                        .border_1()
-                        .border_color(rgb(0xdce9fa))
-                        .rounded_md()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .children(self.preview.as_ref().map(preview_content)),
-                )
-                .children(
-                    self.selected_role
-                        .as_deref()
-                        .and_then(find_role)
-                        .map(|role| div().child(role.label)),
-                )
-                .child(system_actions)
-        });
-        shell.child(
-            page.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_4()
-                    .child(div().flex_1().min_w_0().child(body))
-                    .children(preview),
-            ),
-        )
-    }
-}
-
 fn import_selection(
     paths: Vec<PathBuf>,
     cancel: &AtomicBool,
@@ -1151,13 +686,8 @@ fn import_selection(
 }
 
 fn render_preview(path: &Path) -> CursorImage {
-    render_cursor(path, usize::MAX)
-}
-
-fn render_cursor(path: &Path, frame_limit: usize) -> CursorImage {
     let frames: SmallVec<[_; 1]> = load_preview(path)?
         .into_iter()
-        .take(frame_limit)
         .map(|frame| {
             let delay = frame.delay();
             let mut buffer = frame.into_buffer();
@@ -1260,51 +790,70 @@ fn main() {
             return;
         }
     };
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        let tray = if background || close_to_tray() {
-            match tray::Tray::create() {
-                Ok(tray) => Some(tray),
-                Err(error) => {
-                    eprintln!("创建系统托盘失败：{error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let can_hide = tray.is_some();
-        let system_gate = Arc::new(Mutex::new(()));
-        let view_gate = system_gate.clone();
-        let window = gpui_kit::open_window(
-            window_options(MANAGER_WINDOW, !background || !can_hide),
-            cx,
-            move |window, cx| {
-                if can_hide {
-                    window
-                        .on_window_should_close(cx, |window, _| !tray::set_visible(window, false));
-                }
-                cx.new(|cx| {
-                    let mut view = LibraryView::new(window, cx, view_gate);
-                    view.status = import_status;
-                    view
-                })
-            },
-        );
-        cx.spawn(async move |cx| {
-            if let Ok((window, view)) = window.await {
-                cx.update(|cx| {
-                    desktop_scheduler::run(cx, view.downgrade(), system_gate, background);
-                    if let Some(tray) = tray {
-                        tray.run(window, cx);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.colors.primary = rgb(0x508cff).into();
+                theme.colors.button_primary = rgb(0x508cff).into();
+                theme.colors.button_primary_hover = rgb(0x427ce8).into();
+                theme.colors.button_primary_active = rgb(0x346acd).into();
+                theme.colors.button_primary_foreground = rgb(0xffffff).into();
+            });
+            let tray = if background || close_to_tray() {
+                match tray::Tray::create() {
+                    Ok(tray) => Some(tray),
+                    Err(error) => {
+                        eprintln!("创建系统托盘失败：{error}");
+                        None
                     }
-                });
+                }
             } else {
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
+                None
+            };
+            let can_hide = tray.is_some();
+            let system_gate = Arc::new(Mutex::new(()));
+            let view_gate = system_gate.clone();
+            let window = gpui_kit::open_window(
+                window_options(MANAGER_WINDOW, !background || !can_hide),
+                cx,
+                move |window, cx| {
+                    if can_hide {
+                        window.on_window_should_close(cx, |window, _| {
+                            !tray::set_visible(window, false)
+                        });
+                    }
+                    cx.new(|cx| {
+                        let mut view = LibraryView::new(window, cx, view_gate);
+                        if let Some(scheme) = view
+                            .schemes
+                            .iter()
+                            .flatten()
+                            .find(|s| !s.resource_only)
+                            .or_else(|| view.schemes.iter().flatten().next())
+                        {
+                            view.select(scheme.key.clone(), cx);
+                        }
+                        view.status = import_status.or(view.status);
+                        view
+                    })
+                },
+            );
+            cx.spawn(async move |cx| {
+                if let Ok((window, view)) = window.await {
+                    cx.update(|cx| {
+                        desktop_scheduler::run(cx, view.downgrade(), system_gate, background);
+                        if let Some(tray) = tray {
+                            tray.run(window, cx);
+                        }
+                    });
+                } else {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
 }
 
 fn install_embedded_scheme(exe: &Path) -> Result<(), String> {
