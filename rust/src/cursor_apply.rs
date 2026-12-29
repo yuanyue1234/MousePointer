@@ -432,12 +432,14 @@ impl Default for ApplyOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestoreOptions {
+    pub preserve_global_size: bool,
     pub lock_timeout: Duration,
 }
 
 impl Default for RestoreOptions {
     fn default() -> Self {
         Self {
+            preserve_global_size: false,
             lock_timeout: DEFAULT_LOCK_TIMEOUT,
         }
     }
@@ -586,7 +588,7 @@ pub trait CursorRegistry {
 pub trait CursorSystemApi {
     /// 调用 `SystemParametersInfoW(SPI_SETCURSORS, ...)`，返回 `true` 表示系统已直接重载。
     fn reload_cursors_with_spi(&self) -> io::Result<bool>;
-    /// 当 SPI 拒绝重载时的两阶段回退：`LoadImageW` 全部成功后批量 `SetSystemCursor`。
+    /// 仅在 Windows 无法重载时，按系统默认尺寸加载角色。
     fn set_system_cursors_from_paths(
         &self,
         role_paths: &[(&'static CursorRole, PathBuf)],
@@ -900,11 +902,17 @@ where
         let prior_uncertain = self.read_prior_uncertain_pre()?;
 
         // Pre: 锁内重新读取并完整校验备份文件
-        let backup = self.load_and_validate_backup(prior_uncertain)?;
+        let mut backup = self.load_and_validate_backup(prior_uncertain)?;
 
         // Pre: 读取当前系统快照（用于失败回滚）
         let before = self.capture_snapshot(prior_uncertain)?;
 
+        if options.preserve_global_size {
+            backup.values.insert(
+                "CursorBaseSize".into(),
+                RegValueEntry::dword(before.normalized_cursor_size()),
+            );
+        }
         let mut restored_files = BTreeMap::new();
         for role in &CURSOR_ROLES {
             if let Some(entry) = backup.values.get(role.reg_name)
@@ -1316,21 +1324,22 @@ where
     }
 
     fn refresh_mouse_parameters_internal(&self, size_spec: Option<(u32, bool)>) -> io::Result<()> {
-        let spi_reloaded = self.system.reload_cursors_with_spi()?;
-        if !spi_reloaded {
-            self.set_system_cursors_from_registry(None)?;
-        }
         if let Some((pixels, write_cursor_key)) = size_spec {
-            // SPI 只负责通知系统。随后重新载入带明确尺寸的句柄，避免延迟刷新时恢复为文件原始大小。
             self.apply_cursor_size_live(pixels, write_cursor_key)?;
         } else {
+            self.reload_native_cursors()?;
             self.system
                 .broadcast_setting_change(CURSORS_REG_PATH, DEFAULT_BROADCAST_TIMEOUT_MS);
         }
         Ok(())
     }
 
-    fn set_system_cursors_from_registry(&self, cursor_size_pixels: Option<u32>) -> io::Result<()> {
+    fn reload_native_cursors(&self) -> io::Result<()> {
+        // Let Windows scale from its native cursor canvas exactly once. A
+        // pre-scaled SetSystemCursor handle can be magnified again by Windows.
+        if self.system.reload_cursors_with_spi()? {
+            return Ok(());
+        }
         let values = self.registry.read_cursor_scheme()?;
         let mut resolved = Vec::with_capacity(CURSOR_ROLES.len());
         for role in &CURSOR_ROLES {
@@ -1366,10 +1375,7 @@ where
             };
             resolved.push((role, chosen));
         }
-        let target_size =
-            cursor_size_pixels.map(|px| normalize_cursor_size(Some(px), DEFAULT_CURSOR_SIZE));
-        self.system
-            .set_system_cursors_from_paths(&resolved, target_size)
+        self.system.set_system_cursors_from_paths(&resolved, None)
     }
 
     fn apply_cursor_size_live(&self, pixels: u32, write_cursor_key: bool) -> io::Result<u32> {
@@ -1379,10 +1385,8 @@ where
         }
         self.registry
             .write_accessibility_cursor_size(cursor_size_level(Some(normalized)))?;
-        // SPI_SETCURSORBASESIZE 不会保证当前自定义句柄已经按新尺寸重建。
-        // 先加载全部角色，再调用 SPI 和广播，避免延迟刷新时恢复为文件原始大小。
-        self.set_system_cursors_from_registry(Some(normalized))?;
         self.system.set_cursor_base_size_spi(normalized)?;
+        self.reload_native_cursors()?;
         self.system
             .broadcast_setting_change(CURSORS_REG_PATH, DEFAULT_BROADCAST_TIMEOUT_MS);
         self.system
@@ -1408,8 +1412,8 @@ where
                 let _ = self.registry.delete_accessibility_cursor_size();
             }
         }
-        self.set_system_cursors_from_registry(Some(previous_size))?;
         self.system.set_cursor_base_size_spi(previous_size)?;
+        self.reload_native_cursors()?;
         self.system
             .broadcast_setting_change(CURSORS_REG_PATH, DEFAULT_BROADCAST_TIMEOUT_MS);
         self.system
@@ -2111,31 +2115,23 @@ pub struct Win32SystemApi;
 impl CursorSystemApi for Win32SystemApi {
     fn reload_cursors_with_spi(&self) -> io::Result<bool> {
         const SPI_SETCURSORS: u32 = 0x0057;
-        const SPIF_UPDATEINIFILE: u32 = 0x01;
-        const SPIF_SENDCHANGE: u32 = 0x02;
 
-        let ok = unsafe {
-            win32_ffi::SystemParametersInfoW(
-                SPI_SETCURSORS,
-                0,
-                std::ptr::null_mut(),
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-            )
-        };
+        let ok =
+            unsafe { win32_ffi::SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0) };
         Ok(ok != 0)
     }
 
     fn set_system_cursors_from_paths(
         &self,
         role_paths: &[(&'static CursorRole, PathBuf)],
-        target_size: Option<u32>,
+        _target_size: Option<u32>,
     ) -> io::Result<()> {
         use std::os::windows::ffi::OsStrExt;
 
         const IMAGE_CURSOR: u32 = 2;
         const LR_LOADFROMFILE: u32 = 0x0010;
 
-        let size_px = target_size.unwrap_or(0) as i32;
+        const LR_DEFAULTSIZE: u32 = 0x0040;
         let mut loaded: Vec<(&'static CursorRole, *mut std::ffi::c_void)> =
             Vec::with_capacity(role_paths.len());
 
@@ -2162,9 +2158,9 @@ impl CursorSystemApi for Win32SystemApi {
                     std::ptr::null_mut(),
                     wide.as_ptr(),
                     IMAGE_CURSOR,
-                    size_px,
-                    size_px,
-                    LR_LOADFROMFILE,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
                 )
             };
             if handle.is_null() {
@@ -2205,14 +2201,13 @@ impl CursorSystemApi for Win32SystemApi {
     fn set_cursor_base_size_spi(&self, pixels: u32) -> io::Result<()> {
         const SPI_SETCURSORBASESIZE: u32 = 0x2029;
         const SPIF_UPDATEINIFILE: u32 = 0x01;
-        const SPIF_SENDCHANGE: u32 = 0x02;
 
         let ok = unsafe {
             win32_ffi::SystemParametersInfoW(
                 SPI_SETCURSORBASESIZE,
                 0,
                 pixels as usize as *mut std::ffi::c_void,
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                SPIF_UPDATEINIFILE,
             )
         };
         if ok != 0 {
@@ -3474,6 +3469,16 @@ mod tests {
             serde_json::from_slice(&fs::read(&svc.paths().applied_state_file).unwrap()).unwrap();
         assert!(applied.restored);
         assert_eq!(applied.theme, "Windows Default");
+        svc.set_system_cursor_size(80, SetSizeOptions::default())
+            .unwrap();
+        let preserved = svc
+            .restore_cursor_backup(RestoreOptions {
+                preserve_global_size: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(preserved.cursor_size_pixels, 80);
+        assert_eq!(reg.accessibility_size(), Some(4));
     }
 
     #[test]
@@ -3499,6 +3504,27 @@ mod tests {
             serde_json::from_slice(&fs::read(&svc.paths().backup_file).unwrap()).unwrap();
         assert_eq!(persisted.saved_at, "original-ts");
         assert_eq!(persisted.values[""].value.as_str(), Some("UserOriginal"));
+    }
+
+    #[test]
+    fn live_levels_install_only_the_requested_size() {
+        let dir = temp_dir("live_levels");
+        let default = dir.path().join("default.cur");
+        fs::write(&default, b"default").unwrap();
+        let (svc, reg, sys, _, _) = make_service(&dir, BTreeMap::new(), default);
+        for level in (1..=15).chain((1..15).rev()) {
+            let size = (level + 1) * CURSOR_SIZE_STEP;
+            svc.set_system_cursor_size(size, SetSizeOptions::default())
+                .unwrap();
+            assert_eq!(reg.accessibility_size(), Some(level));
+            let mut state = sys.inner.lock().unwrap();
+            assert_eq!(state.spi_reload_calls, 1);
+            state.spi_reload_calls = 0;
+            assert_eq!(state.spi_size_calls, vec![size]);
+            assert!(state.fallback_calls.is_empty());
+            state.spi_size_calls.clear();
+            state.fallback_calls.clear();
+        }
     }
 
     #[test]
@@ -3835,8 +3861,8 @@ mod tests {
                     "state:cursor_state_uncertain=true",
                     "reg:write_cursor_base_size=80",
                     "reg:write_accessibility_cursor_size=4",
-                    "sys:set_system_cursors_from_paths",
                     "sys:set_cursor_base_size_spi=80",
+                    "sys:reload_cursors_with_spi",
                     "state:cursor_state_uncertain=false",
                 ]
             );

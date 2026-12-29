@@ -6,7 +6,7 @@ use crate::{
     },
     scheme_store::load_scheme,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     collections::BTreeMap,
     fs,
@@ -62,10 +62,6 @@ pub fn export_zip(library: &Path, key: &str, destination: &Path) -> io::Result<(
         sources.insert(archive_name.clone(), destination);
     }
 
-    let cursor_size = snapshot
-        .manifest
-        .get("cursor_size_pixels")
-        .and_then(Value::as_u64);
     let mut manifest = json!({
         "format": CURSOR_PACKAGE_FORMAT,
         "version": CURSOR_PACKAGE_VERSION,
@@ -75,12 +71,12 @@ pub fn export_zip(library: &Path, key: &str, destination: &Path) -> io::Result<(
         "extras": extras,
         "hotspots": snapshot.hotspots,
         "source_files": sources,
-        "cursor_size_pixels": cursor_size,
+        "cursor_size_pixels": null,
         "fingerprints": fingerprints,
     });
     let package_id = sha256_json(&manifest);
     manifest["package_id"] = package_id.into();
-    let inf = installer_inf(&snapshot.name, &files, cursor_size);
+    let inf = installer_inf(&snapshot.name, &files);
     add(
         &mut zip,
         CURSOR_PACKAGE_MANIFEST,
@@ -135,11 +131,7 @@ fn add(zip: &mut ZipWriter<&mut fs::File>, name: &str, bytes: &[u8]) -> io::Resu
     zip.write_all(bytes)
 }
 
-fn installer_inf(
-    theme: &str,
-    files: &BTreeMap<String, String>,
-    cursor_size: Option<u64>,
-) -> Vec<u8> {
+fn installer_inf(theme: &str, files: &BTreeMap<String, String>) -> Vec<u8> {
     let theme = theme.replace(
         [
             '%', '"', '\r', '\n', '\\', '/', ':', '<', '>', '|', '?', '*',
@@ -180,12 +172,6 @@ fn installer_inf(
         entries.join(",")
     ));
     text.push_str("HKCU,\"Control Panel\\Cursors\",,0,\"%SCHEME_NAME%\"\r\nHKCU,\"Control Panel\\Cursors\",\"Scheme Source\",0x00010001,2\r\n");
-    if let Some(size) = cursor_size {
-        text.push_str(&format!(
-            "HKCU,\"Control Panel\\Cursors\",\"CursorBaseSize\",0x00010001,{}\r\n",
-            size.clamp(1, 256)
-        ));
-    }
     for (role, value) in CURSOR_SCHEME_ORDER.iter().zip(entries) {
         if !value.is_empty() {
             text.push_str(&format!(
@@ -219,7 +205,7 @@ mod tests {
         fs::create_dir(&source).unwrap();
         fs::write(source.join("arrow.cur"), b"sample").unwrap();
         scheme_store::commit_prepared_scheme(&library, "sample", &source,
-            json!({"name": "测试", "files": {"Arrow": "arrow.cur"}, "hotspots": {"Arrow": [0.2, 0.5]}})
+            json!({"name": "测试", "cursor_size_pixels": 256, "files": {"Arrow": "arrow.cur"}, "hotspots": {"Arrow": [0.2, 0.5]}})
                 .as_object().unwrap(),
             CURSOR_SCHEME_ORDER, Some(0), Duration::from_secs(5),
         ).unwrap();
@@ -235,6 +221,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.snapshot.name, "测试");
+        assert!(result.snapshot.manifest["cursor_size_pixels"].is_null());
         assert_eq!(result.snapshot.hotspots["Arrow"], (0.2, 0.5));
 
         let launcher = working.path().join("stub.exe");

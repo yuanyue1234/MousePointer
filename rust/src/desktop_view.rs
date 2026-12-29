@@ -87,6 +87,7 @@ impl Render for LibraryView {
                                     switching.refresh_library(window, cx)
                                 });
                             }
+                            view.trial = None;
                             view.page = page;
                             view.naming = None;
                             cx.notify();
@@ -124,6 +125,7 @@ impl Render for LibraryView {
             DesktopPage::Settings => div().size_full().child(
                 div()
                     .id("settings-page")
+                    .max_w(px(780.))
                     .size_full()
                     .overflow_y_scroll()
                     .flex()
@@ -131,23 +133,37 @@ impl Render for LibraryView {
                     .gap_4()
                     .child(heading("设置"))
                     .child(
-                        panel().child(
-                            Checkbox::new("start-login")
-                                .label("登录 Windows 时后台启动")
-                                .checked(self.starts_at_login)
-                                .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                                    match set_start_at_login(*enabled) {
-                                        Ok(()) => view.starts_at_login = *enabled,
-                                        Err(e) => view.status = Some(e.to_string()),
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        panel()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                Checkbox::new("animate")
+                                    .label("播放应用动画（本次运行）")
+                                    .checked(!cx.reduce_motion())
+                                    .on_change(cx.listener(|_, enabled: &bool, _, cx| {
+                                        cx.set_reduce_motion(!*enabled);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("start-login")
+                                    .label("登录 Windows 时后台启动")
+                                    .checked(self.starts_at_login)
+                                    .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                                        match set_start_at_login(*enabled) {
+                                            Ok(()) => view.starts_at_login = *enabled,
+                                            Err(e) => view.status = Some(e.to_string()),
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(panel().child(self.settings.clone()))
                     .child(
                         Button::new("reset")
-                            .label("恢复 Windows 默认指针")
+                            .w(px(210.))
+                            .label("恢复默认指针")
                             .disabled(self.applying)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.change_system_scheme(SystemEdit::Reset, cx)
@@ -198,7 +214,7 @@ impl LibraryView {
             .unwrap_or_else(|| "选择方案".into());
         let picker = Button::new("scheme-picker")
             .w(px(220.))
-            .label(name.clone())
+            .label(name)
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(220.)).max_h(px(380.)).scrollable(true);
@@ -217,13 +233,7 @@ impl LibraryView {
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                div().child(heading("鼠标方案")).child(
-                    div()
-                        .text_size(px(12.))
-                        .child("选择、导入、预览并应用鼠标指针方案"),
-                ),
-            )
+            .child(heading("鼠标方案"))
             .child(picker);
         let disabled = self.applying || scheme.as_ref().is_none_or(|s| s.resource_only);
         let toolbar = div()
@@ -262,7 +272,7 @@ impl LibraryView {
                     .on_click(cx.listener(|view, _, _, cx| view.choose_import(true, cx))),
             )
             .child(
-                tool("gif", "\u{eb9f}", "截图导出")
+                tool("gif", "\u{eb9f}", "导出 GIF")
                     .disabled(self.applying || scheme.as_ref().is_none_or(|s| s.resource_only))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(s) = view.current() {
@@ -302,28 +312,8 @@ impl LibraryView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("拖入文件即可导入或替换当前选中项"),
-            )
-            .child(hint("支持拖入 .cur / .ani / 图片 / zip / rar / 7z / exe"));
-        let details = [
-            "普通箭头",
-            "帮助提示",
-            "后台运行",
-            "系统忙碌",
-            "准星",
-            "文本输入",
-            "手写笔",
-            "禁止",
-            "上下拖动",
-            "左右拖动",
-            "左上至右下",
-            "右上至左下",
-            "移动对象",
-            "候选选择",
-            "点击链接",
-            "位置选择",
-            "个人选择",
-        ];
+                    .child("拖入方案导入，拖入指针替换选中项"),
+            );
         let roles = div()
             .id("role-list")
             .flex_1()
@@ -333,8 +323,8 @@ impl LibraryView {
                 div()
                     .grid()
                     .grid_cols(2)
-                    .gap_x_6()
-                    .gap_y_6()
+                    .gap_x_3()
+                    .gap_y_2()
                     .p_3()
                     .children(
                         CURSOR_SCHEME_ORDER
@@ -348,7 +338,7 @@ impl LibraryView {
                                     .id(("role", index))
                                     .flex()
                                     .items_center()
-                                    .h(px(68.))
+                                    .h(px(56.))
                                     .gap_3()
                                     .cursor_pointer()
                                     .on_hover(cx.listener(move |view, hover: &bool, _, cx| {
@@ -383,23 +373,28 @@ impl LibraryView {
                                     ))
                                     .child(
                                         div()
-                                            .size(px(64.))
+                                            .id(("role-image", index))
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                cx.stop_propagation();
+                                                view.open_hotspot(role, window, cx);
+                                            }))
+                                            .size(px(50.))
                                             .flex_shrink_0()
                                             .border_1()
                                             .border_color(rgb(0xdce8fa))
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .children(
-                                                self.thumbnails
-                                                    .get(role)
-                                                    .map(|image| img(image.clone()).size(px(44.))),
-                                            ),
+                                            .children(self.thumbnails.get(role).map(|image| {
+                                                img(image.clone())
+                                                    .id(("role-frame", index))
+                                                    .size(px(38.))
+                                            })),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
-                                            .h(px(64.))
+                                            .h(px(50.))
                                             .rounded_md()
                                             .flex()
                                             .flex_col()
@@ -411,8 +406,7 @@ impl LibraryView {
                                                 div()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(label),
-                                            )
-                                            .child(hint(details[index])),
+                                            ),
                                     )
                                     .child(
                                         Button::new(("hotspot", index))
@@ -422,8 +416,8 @@ impl LibraryView {
                                                 self.applying
                                                     || !self.preview_assets.contains_key(role),
                                             )
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.open_hotspot(role, cx)
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.open_hotspot(role, window, cx)
                                             })),
                                     )
                                     .context_menu(move |menu, _, _| {
@@ -457,9 +451,9 @@ impl LibraryView {
                                             },
                                         ))
                                         .item(PopupMenuItem::new("设置鼠标焦点").on_click(
-                                            move |_, _, cx| {
+                                            move |_, window, cx| {
                                                 let _ = hotspot.update(cx, |view, cx| {
-                                                    view.open_hotspot(role, cx);
+                                                    view.open_hotspot(role, window, cx);
                                                 });
                                             },
                                         ))
@@ -492,7 +486,7 @@ impl LibraryView {
             .h(px(if window.viewport_size().height < px(740.) {
                 118.
             } else {
-                178.
+                144.
             }))
             .flex_shrink_0()
             .flex()
@@ -513,7 +507,7 @@ impl LibraryView {
                         div()
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("替换鼠标指针 [{name}]")),
+                            .child("备用指针"),
                     )
                     .child(
                         tool("add-pool", "\u{e710}", "添加资源")
@@ -540,11 +534,7 @@ impl LibraryView {
                     .gap_2()
                     .items_center()
                     .justify_center()
-                    .children(
-                        self.resource_pool
-                            .is_empty()
-                            .then(|| hint("拖动鼠标资源到此可以快速替换鼠标文件")),
-                    )
+                    .children(self.resource_pool.is_empty().then(|| hint("拖入备用指针")))
                     .children(self.resource_pool.iter().enumerate().map(|(index, path)| {
                         let path = path.clone();
                         let name = path
@@ -557,7 +547,7 @@ impl LibraryView {
                             button
                                 .h(px(52.))
                                 .tooltip(name)
-                                .child(img(image.clone()).size(px(38.)))
+                                .child(img(image.clone()).id(("pool-frame", index)).size(px(38.)))
                         } else {
                             button.label(name)
                         };
@@ -666,44 +656,20 @@ impl LibraryView {
         scheme: Option<SchemeSummary>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let size = scheme
-            .as_ref()
-            .and_then(|s| s.cursor_size_pixels)
-            .or_else(|| self.active.as_ref().and_then(|s| s.base_size))
-            .unwrap_or(48);
+        let size = self.global_size();
         let step = mousepointer::cursor_apply::cursor_size_level(Some(size));
         let resize = |id, label, target| {
             Button::new(id)
                 .label(label)
-                .disabled(
-                    self.applying
-                        || scheme.as_ref().is_none_or(|s| s.resource_only)
-                        || !(MIN_CURSOR_SIZE..=MAX_CURSOR_SIZE).contains(&target),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(s) = view.current() {
-                        if view.live_size {
-                            view.apply_live_size(target, cx);
-                        }
-                        view.edit(SchemeEdit::Size(s, target), cx)
-                    }
-                }))
+                .disabled(self.applying || !(32..=MAX_CURSOR_SIZE).contains(&target))
+                .on_click(cx.listener(move |view, _, _, cx| view.adjust_size(target, cx)))
         };
         let segments = div().flex().flex_1().gap_1().children((0..15).map(|index| {
             div()
                 .id(("size-level", index as usize))
                 .cursor_pointer()
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.applying {
-                        return;
-                    }
-                    if let Some(s) = view.current().filter(|s| !s.resource_only) {
-                        let target = (index + 2) * CURSOR_SIZE_STEP;
-                        if view.live_size {
-                            view.apply_live_size(target, cx);
-                        }
-                        view.edit(SchemeEdit::Size(s, target), cx);
-                    }
+                    view.adjust_size((index + 2) * CURSOR_SIZE_STEP, cx);
                 }))
                 .flex_1()
                 .h(px(14.))
@@ -715,36 +681,130 @@ impl LibraryView {
         let path = self
             .preview_assets
             .get(role)
+            .and_then(|p| p.file_name())
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "未配置".into());
         let preview = match &self.preview {
-            Some(Ok(image)) => div().child(img(image.clone()).size(px(size as f32))),
+            _ if self.trial.is_some() => div(),
+            Some(Ok(image)) => div().child(
+                img(image.clone())
+                    .id(("live-frame", image.id.0))
+                    .size(px(size as f32)),
+            ),
             Some(Err(error)) => hint(error.to_string()),
             None => hint("未配置"),
         };
         let width = (window.viewport_size().width * 0.32).clamp(px(300.), px(460.));
-        panel().w(width).h_full().flex_shrink_0().flex().flex_col().gap_3()
+        panel()
+            .w(width)
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(heading("实时预览"))
-            .child("鼠标移入左侧配置行时同步切换")
-            .child(div().flex().justify_between().child("鼠标大小").child(hint(format!("{step} / {size}px"))))
-            .child(div().flex().gap_2().items_center().child(resize("minus","−",if step > 1 { step * CURSOR_SIZE_STEP } else { 0 }))
-                .child(segments).child(resize("plus","+",(step + 2) * CURSOR_SIZE_STEP)))
-            .child(div().flex().items_center().gap_3().child("实时更新鼠标大小")
-                .child(Switch::new("live-size").checked(self.live_size).label(if self.live_size {"On"}else{"Off"})
-                    .on_change(cx.listener(|view,on:&bool,_,cx|{view.live_size=*on;cx.notify();}))))
-            .child(hint("使用 + / − 调整鼠标大小，开启实时更新后才会立刻写入系统。应用和安装包会包含当前大小。"))
-            .child(div().flex_1().min_h_0().bg(rgb(0xf7faff)).rounded_lg().border_1().border_color(rgb(0xdbe9ff))
-                .flex().items_center().justify_center().overflow_hidden().child(preview))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(find_role(role).map_or("鼠标指针",|r|r.label)))
-            .child(hint("点击角色行的 ⊕ 设置鼠标焦点"))
-            .child(hint(path).overflow_hidden().max_h(px(54.)))
-            .child(div().grid().grid_cols(2).gap_2()
-                .child(tool("system-settings","\u{e713}","鼠标大小设置").on_click(|_,_,cx|cx.open_url("ms-settings:easeofaccess-mousepointer")))
-                .child(tool("installer","\u{e7b8}","生成安装包").disabled(blocked).on_click(cx.listener(|view,_,_,cx|
-                    if let Some(s)=view.current(){view.choose_export(s,ExportKind::Installer,cx)})))
-                .child(tool("restore","\u{e72b}","恢复").disabled(self.applying).on_click(cx.listener(|view,_,_,cx|view.change_system_scheme(SystemEdit::Restore,cx))))
-                .child(tool("apply","\u{e73e}","应用").primary().disabled(blocked).on_click(cx.listener(|view,_,_,cx|
-                    if let Some(s)=view.current(){view.change_system_scheme(SystemEdit::Apply(s),cx)}))))
-            .child(hint(self.status.clone().unwrap_or_else(||scheme.map(|s|format!("已载入：{}",s.name)).unwrap_or_else(||"请新建或导入方案".into()))).max_h(px(46.)).overflow_hidden())
+            .child(hint("悬停预览，选中后移入框内试用"))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child("全局鼠标大小")
+                    .child(hint(format!("Windows 第 {step} / 15 档"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(resize(
+                        "minus",
+                        "−",
+                        if step > 1 { step * CURSOR_SIZE_STEP } else { 0 },
+                    ))
+                    .child(segments)
+                    .child(resize("plus", "+", (step + 2) * CURSOR_SIZE_STEP)),
+            )
+            .child(
+                div().flex().items_center().gap_3().child("实时更新").child(
+                    Switch::new("live-size")
+                        .checked(self.live_size)
+                        .on_change(cx.listener(|view, on: &bool, _, cx| {
+                            view.live_revision.fetch_add(1, Ordering::SeqCst);
+                            view.live_size = *on;
+                            view.pending_size = None;
+                            view.active = active_cursor_scheme().ok();
+                            view.status = None;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .children((!self.live_size).then(|| hint("点击「应用」后生效")))
+            .child(
+                div()
+                    .id("trial-area")
+                    .min_h(px(96.))
+                    .on_hover(cx.listener(|view, inside: &bool, window, cx| {
+                        view.trial_hover(*inside, window, cx)
+                    }))
+                    .flex_1()
+                    .bg(rgb(0xf7faff))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(0xdbe9ff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(find_role(role).map_or("鼠标指针", |r| r.label)),
+            )
+            .child(hint(path).truncate())
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .child(
+                        tool("system-settings", "\u{e713}", "鼠标大小设置").on_click(|_, _, cx| {
+                            cx.open_url("ms-settings:easeofaccess-mousepointer")
+                        }),
+                    )
+                    .child(
+                        tool("installer", "\u{e7b8}", "生成安装包")
+                            .disabled(blocked)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(s) = view.current() {
+                                    view.choose_export(s, ExportKind::Installer, cx)
+                                }
+                            })),
+                    )
+                    .child(
+                        tool("restore", "\u{e72b}", "恢复")
+                            .disabled(self.applying)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.change_system_scheme(SystemEdit::Restore, cx)
+                            })),
+                    )
+                    .child(
+                        tool("apply", "\u{e73e}", "应用")
+                            .primary()
+                            .disabled(blocked)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(s) = view.current() {
+                                    view.change_system_scheme(SystemEdit::Apply(s), cx)
+                                }
+                            })),
+                    ),
+            )
+            .children(
+                self.status
+                    .clone()
+                    .or_else(|| scheme.is_none().then(|| "请新建或导入方案".into()))
+                    .map(|status| hint(status).max_h(px(46.)).overflow_hidden()),
+            )
     }
 }

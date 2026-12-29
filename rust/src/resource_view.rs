@@ -20,8 +20,25 @@ impl ResourceState {
 
 pub(super) fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if extension == "ani" {
+        let frames = load_preview(path).ok()?;
+        // Keep the grid cache bounded even for long animations.
+        let edge = (131072 / frames.len().max(1)).isqrt().clamp(1, 38) as u32;
+        let frames: SmallVec<[_; 1]> = frames
+            .into_iter()
+            .map(|frame| {
+                let delay = frame.delay();
+                let mut pixels = image::imageops::thumbnail(frame.buffer(), edge, edge);
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                image::Frame::from_parts(pixels, 0, 0, delay)
+            })
+            .collect();
+        return Some(Arc::new(RenderImage::new(frames)));
+    }
     let pixels = match extension.as_str() {
-        "cur" | "ani" | "ico" => mousepointer::preview::load_thumbnail(path).ok()?,
+        "cur" | "ico" => mousepointer::preview::load_thumbnail(path).ok()?,
         _ => {
             let mut source = image::ImageReader::open(path).ok()?;
             let mut limits = image::Limits::default();
@@ -150,6 +167,7 @@ impl LibraryView {
                             .justify_center()
                             .child(
                                 img(image.clone())
+                                    .id(("library-frame", image.id.0))
                                     .object_fit(ObjectFit::Contain)
                                     .size(px(28.0)),
                             )
@@ -320,13 +338,13 @@ impl LibraryView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("拖入压缩包、安装器或文件夹添加到资源库"),
+                    .child("拖入文件或文件夹导入"),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(0x617598))
-                    .child("支持拖入 .cur / .ani / 图片 / .zip / .rar / .7z / .exe"),
+                    .child("CUR · ANI · 图片 · ZIP · RAR · 7Z · EXE"),
             );
         let page = div()
             .size_full()
@@ -340,11 +358,6 @@ impl LibraryView {
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .child("资源库"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .child("打开在线资源库下载文件，放入鼠标文件目录后点击刷新。"),
             )
             .child(toolbar)
             .child(drop_area)
@@ -390,5 +403,35 @@ impl LibraryView {
         )
         .size_full();
         page.child(div().flex_1().min_h_0().pt_2().child(rows))
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::{PathBuf, load_preview, thumbnail};
+
+    #[test]
+    fn thumbnails_keep_cursor_steps_and_delays() {
+        let cursors = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Cursors");
+        for name in ["aero_arrow.cur", "aero_busy.ani"] {
+            let file = cursors.join(name);
+            if !file.exists() {
+                continue;
+            }
+            let frames = load_preview(&file).unwrap();
+            let icon = thumbnail(&file).unwrap();
+            assert_eq!(icon.frame_count(), frames.len());
+            for (index, frame) in frames.iter().enumerate() {
+                assert_eq!(icon.delay(index), frame.delay());
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_animation_has_no_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("invalid.ani");
+        std::fs::write(&file, b"RIFF").unwrap();
+        assert!(thumbnail(&file).is_none());
     }
 }

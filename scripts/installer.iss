@@ -14,7 +14,7 @@
 #define AppName "鼠标指针配置管理器"
 #define AppExeName "鼠标指针配置管理器.exe"
 #ifndef SourceExeName
-  #define SourceExeName "鼠标指针配置生成器_绿色程序.exe"
+  #define SourceExeName "mousepointer.exe"
 #endif
 #define AppUrl "https://github.com/yuanyue1234/MousePointer"
 

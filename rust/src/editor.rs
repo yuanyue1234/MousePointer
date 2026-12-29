@@ -123,7 +123,36 @@ pub fn set_hotspot(
             ));
         }
     };
-    fs::write(target, rewritten)?;
+    // Imported schemes may assign the same CUR/ANI to multiple roles.
+    if snapshot
+        .files
+        .iter()
+        .any(|(other, file)| other != role && file.eq_ignore_ascii_case(&relative))
+    {
+        let dir = tempfile::Builder::new()
+            .prefix("focus-")
+            .tempdir_in(stage.path())?;
+        let copy = dir.path().join(format!("{role}.{extension}"));
+        fs::write(&copy, rewritten)?;
+        let name = copy
+            .strip_prefix(stage.path())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let _ = dir.keep();
+        if let Some(source) = snapshot.source_files.get(&relative).cloned() {
+            snapshot.source_files.insert(name.clone(), source);
+            snapshot
+                .manifest
+                .insert("source_files".into(), json!(snapshot.source_files));
+        }
+        snapshot.files.insert(role.to_owned(), name);
+        snapshot
+            .manifest
+            .insert("files".into(), json!(snapshot.files));
+    } else {
+        fs::write(target, rewritten)?;
+    }
     snapshot.hotspots.insert(role.to_owned(), ratio);
     snapshot
         .manifest
@@ -366,6 +395,42 @@ mod tests {
                 .unwrap()
                 .revision,
             cleared.revision
+        );
+    }
+
+    #[test]
+    fn hotspot_edits_only_one_role_when_files_are_shared() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("schemes");
+        let mut scheme = crate::scheme_store::create_scheme(
+            &library,
+            "shared",
+            "共享",
+            CURSOR_SCHEME_ORDER,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let bytes = [
+            0u8, 0, 2, 0, 1, 0, 32, 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 22, 0, 0, 0, 1,
+        ];
+        fs::write(stage.path().join("shared.cur"), bytes).unwrap();
+        scheme.manifest.insert(
+            "files".into(),
+            json!({"Arrow":"shared.cur","Help":"shared.cur"}),
+        );
+        scheme.manifest.insert("resource_only".into(), json!(false));
+        let before = commit(&library, &scheme, stage.path()).unwrap();
+        let saved = set_hotspot(&library, "shared", before.revision, "Arrow", (1., 0.)).unwrap();
+        assert_ne!(saved.files["Arrow"], saved.files["Help"]);
+        assert_eq!(
+            fs::read(saved.scheme_dir.join(&saved.files["Help"])).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            crate::cursor_codec::path_hotspot_ratio(&saved.scheme_dir.join(&saved.files["Arrow"]))
+                .unwrap(),
+            Some((1., 0.))
         );
     }
 

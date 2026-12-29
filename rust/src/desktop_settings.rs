@@ -191,16 +191,32 @@ impl Render for SettingsView {
                         view.associate(true, *checked, cx)
                     })),
             )
-            .children((!self.update_busy).then(|| {
-                let download = self.update_asset.is_some();
-                Button::new("release-update")
-                    .label(if download {
-                        "下载更新"
-                    } else {
-                        "检查更新"
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| view.update_release(download, cx)))
-            }))
+            .child(
+                div()
+                    .mt_2()
+                    .border_t_1()
+                    .border_color(rgb(0xe2e7ed))
+                    .pt_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(format!("MousePointer  v{}", update::CURRENT_VERSION))
+                    .children(self.update_busy.then(|| div().child("处理中…")))
+                    .children((!self.update_busy).then(|| {
+                        let download = self.update_asset.is_some();
+                        Button::new("release-update")
+                            .label(if download {
+                                "下载更新"
+                            } else {
+                                "检查更新"
+                            })
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.update_release(download, cx)
+                                }),
+                            )
+                    })),
+            )
             .children(
                 self.result
                     .as_ref()
@@ -690,7 +706,6 @@ impl SwitchingView {
                         view.save(cx);
                     })),
             )
-            .child(if checked { "On" } else { "Off" })
     }
 }
 
@@ -734,7 +749,7 @@ impl Render for SwitchingView {
                     .text_size(px(20.0))
                     .child("方案切换"),
             )
-            .child("时间切换、计时切换、星期切换、中英文切换只能启用一种。开启或修改后会自动保存。")
+            .child("仅可启用一种，修改自动保存。")
             .children(
                 self.error
                     .clone()
@@ -812,7 +827,7 @@ impl Render for SwitchingView {
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(0x5e769b))
-                            .child("后台根据当前前台窗口输入状态切换；大写锁定优先。"),
+                            .child("跟随输入法，大写锁定优先。"),
                     ),
             )
     }

@@ -106,6 +106,18 @@ pub fn apply_library_scheme(
     key: &str,
     backup: bool,
 ) -> Result<(), String> {
+    apply_library_scheme_with_size(library, key, backup, None)
+}
+
+/// Only an explicit, unapplied adjustment in the UI may override the global size.
+/// Otherwise the service reads Windows under the apply lock, including scheduled switches.
+#[cfg(feature = "preview")]
+pub fn apply_library_scheme_with_size(
+    library: &std::path::Path,
+    key: &str,
+    backup: bool,
+    cursor_size_pixels: Option<u32>,
+) -> Result<(), String> {
     use crate::{
         cursor_apply::{ApplyOptions, CursorApplyService, CursorStoragePaths},
         inf::CURSOR_SCHEME_ORDER,
@@ -126,11 +138,6 @@ pub fn apply_library_scheme(
     for path in files.values() {
         validate_cursor_file(path).map_err(|error| format!("{}：{error}", path.display()))?;
     }
-    let cursor_size_pixels = snapshot
-        .manifest
-        .get("cursor_size_pixels")
-        .and_then(|size| size.as_u64())
-        .and_then(|size| u32::try_from(size).ok());
     let paths = CursorStoragePaths::default_from_env().map_err(|error| error.to_string())?;
     CursorApplyService::new_win32(paths)
         .apply_cursor_scheme(

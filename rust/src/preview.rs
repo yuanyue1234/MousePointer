@@ -17,9 +17,12 @@ pub fn load_preview(path: &Path) -> io::Result<Vec<Frame>> {
 
 /// Thumbnail grids only need the first displayed frame, including ANI sequence remapping.
 pub fn load_thumbnail(path: &Path) -> io::Result<RgbaImage> {
-    let bytes = read_cursor(path)?;
-    if !is_ani_data(&bytes) {
-        return decode_icon(&bytes);
+    decode_icon(first_frame(&read_cursor(path)?)?)
+}
+
+fn first_frame(bytes: &[u8]) -> io::Result<&[u8]> {
+    if !is_ani_data(bytes) {
+        return Ok(bytes);
     }
     let metadata = parse_ani(&bytes).map_err(invalid_cursor)?;
     let step = metadata
@@ -27,7 +30,19 @@ pub fn load_thumbnail(path: &Path) -> io::Result<RgbaImage> {
         .into_iter()
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "动画中没有可播放的帧"))?;
-    decode_icon(metadata.frames[step.frame_index])
+    Ok(metadata.frames[step.frame_index])
+}
+
+/// Match the displayed ANI step and the largest CUR entry used by decode_icon.
+pub fn hotspot_preview(path: &Path) -> io::Result<(RgbaImage, Option<(f64, f64)>)> {
+    let bytes = read_cursor(path)?;
+    let frame = first_frame(&bytes)?;
+    let ratio = if is_cur_data(frame) {
+        Some(largest_entry(frame)?.hotspot_ratio())
+    } else {
+        None
+    };
+    Ok((decode_icon(frame)?, ratio))
 }
 pub fn validate_cursor_file(path: &Path) -> io::Result<()> {
     let bytes = read_cursor(path)?;
@@ -92,15 +107,18 @@ fn reserve_decoded(total: &mut u64, image: &RgbaImage) -> io::Result<()> {
     Ok(())
 }
 
+fn largest_entry(bytes: &[u8]) -> io::Result<crate::cursor_codec::CursorEntry> {
+    parse_cur_entries(bytes).map_err(invalid_cursor)?
+        .into_iter()
+        .max_by_key(|entry| u32::from(entry.width) * u32::from(entry.height))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUR 未包含图像"))
+}
+
 fn decode_icon(bytes: &[u8]) -> io::Result<RgbaImage> {
     if !is_cur_data(bytes) {
         return read_icon(bytes);
     }
-    let entries = parse_cur_entries(bytes).map_err(invalid_cursor)?;
-    let entry = entries
-        .iter()
-        .max_by_key(|entry| u32::from(entry.width) * u32::from(entry.height))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUR 未包含图像"))?;
+    let entry = largest_entry(bytes)?;
     let payload = entry
         .payload(bytes)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUR 图像数据不完整"))?;

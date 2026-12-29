@@ -5,13 +5,14 @@ mod desktop_settings;
 mod desktop_view;
 mod resource_view;
 mod tray;
+mod trial_cursor;
 
 use gpui_kit::{
     component::{
-        Disableable,
+        Disableable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
     },
     *,
 };
@@ -120,6 +121,9 @@ struct LibraryView {
     expanded: bool,
     naming: Option<bool>,
     live_size: bool,
+    // One global adjustment, independent of the selected scheme. None follows Windows.
+    pending_size: Option<u32>,
+    trial: Option<trial_cursor::TrialCursor>,
     switching: Entity<desktop_settings::SwitchingView>,
     schemes: io::Result<Vec<SchemeSummary>>,
     active: Option<ActiveCursorScheme>,
@@ -147,7 +151,6 @@ struct LibraryView {
 enum SchemeEdit {
     Create(String),
     Pool(SchemeSummary, Vec<PathBuf>, bool),
-    Size(SchemeSummary, u32),
     Rename(SchemeSummary, String),
     Delete(SchemeSummary),
     Undo(DeletedScheme),
@@ -185,7 +188,10 @@ enum SystemEdit {
 
 struct HotspotView {
     image: Arc<RenderImage>,
-    origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
+    bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    dimensions: (u32, u32),
+    initial: (f64, f64),
+    dragging: bool,
     parent: WeakEntity<LibraryView>,
     scheme: SchemeSummary,
     role: String,
@@ -202,29 +208,65 @@ impl HotspotView {
         scheme: SchemeSummary,
         role: String,
         ratio: (f64, f64),
-        image: Arc<RenderImage>,
+        mut pixels: image::RgbaImage,
     ) -> Self {
+        let dimensions = pixels.dimensions();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let image = Arc::new(RenderImage::new(SmallVec::from_buf([image::Frame::new(
+            pixels,
+        )])));
+        let mut input = |value: f64| {
+            let field =
+                cx.new(|cx| InputState::new(window, cx).default_value(format!("{value:.6}")));
+            cx.subscribe(&field, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.error = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+            field
+        };
         Self {
             image,
-            origin: Default::default(),
+            dimensions,
+            initial: ratio,
+            dragging: false,
+            bounds: Default::default(),
             parent,
             scheme,
             role,
-            x: cx.new(|cx| InputState::new(window, cx).default_value(format!("{:.3}", ratio.0))),
-            y: cx.new(|cx| InputState::new(window, cx).default_value(format!("{:.3}", ratio.1))),
+            x: input(ratio.0),
+            y: input(ratio.1),
             error: None,
         }
     }
 
-    fn point_at(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let offset = pos - self.origin.get();
-        for (field, v) in [(&self.x, offset.x), (&self.y, offset.y)] {
-            let ratio = (v / px(239.)).clamp(0., 1.);
-            field.update(cx, |input, cx| {
-                input.set_value(format!("{ratio:.5}"), window, cx)
-            });
+    fn set_point(&mut self, point: (f64, f64), window: &mut Window, cx: &mut Context<Self>) {
+        for (field, value) in [(&self.x, point.0), (&self.y, point.1)] {
+            let text = format!("{value:.6}");
+            if field.read(cx).value().as_str() != text.as_str() {
+                field.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
         }
+        self.error = None;
         cx.notify();
+    }
+
+    fn point_at(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.bounds.get();
+        let offset = pos - bounds.origin;
+        let (w, h) = self.dimensions;
+        self.set_point(
+            (
+                hotspot_axis(offset.x / bounds.size.width, w),
+                hotspot_axis(offset.y / bounds.size.height, h),
+            ),
+            window,
+            cx,
+        );
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -265,10 +307,15 @@ impl HotspotView {
             )
             .map_err(|error| error.to_string())
         });
-        window.remove_window();
+        window.close_dialog(cx);
+        let _ = parent.update(cx, |view, cx| {
+            view.applying = true;
+            cx.notify();
+        });
         cx.spawn(async move |_, cx| {
             let result = work.await;
             let _ = parent.update(cx, |view, cx| {
+                view.applying = false;
                 match result {
                     Ok(snapshot) => {
                         let key = snapshot.key.clone();
@@ -285,103 +332,164 @@ impl HotspotView {
     }
 }
 
+// CUR stores integer pixel indices, including both endpoints.
+fn hotspot_axis(fraction: f32, pixels: u32) -> f64 {
+    let last = pixels.saturating_sub(1) as f64;
+    (f64::from(fraction) * f64::from(pixels))
+        .floor()
+        .clamp(0., last)
+        / last.max(1.)
+}
+
 impl Render for HotspotView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let coord = |field: &Entity<InputState>| {
-            px(239.
-                * field
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .parse::<f32>()
-                    .unwrap_or(0.)
-                    .clamp(0., 1.))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let side = (viewport.height - px(302.))
+            .min(viewport.width - px(112.))
+            .clamp(px(120.), px(320.));
+        let (w, h) = self.dimensions;
+        let scale = side / w.max(h) as f32;
+        let coord = |field: &Entity<InputState>, count: u32| {
+            let ratio = field
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.)
+                .clamp(0., 1.);
+            scale * ((ratio * f64::from(count - 1)).round() as f32 + 0.5)
         };
-        let (x, y) = (coord(&self.x), coord(&self.y));
-        let origin = self.origin.clone();
-        let board = div()
+        let (x, y) = (coord(&self.x, w), coord(&self.y, h));
+        let bounds = self.bounds.clone();
+        let owner = cx.entity().downgrade();
+        let image = div()
             .relative()
-            .size(px(240.))
             .flex_shrink_0()
-            .bg(rgb(0xffffff))
+            .w(scale * w as f32)
+            .h(scale * h as f32)
             .child(img(self.image.clone()).size_full())
             .child(
                 div()
                     .absolute()
-                    .left(x - px(10.))
+                    .left(x - px(12.))
                     .top(y - px(1.))
-                    .w(px(21.))
-                    .h(px(3.))
+                    .w(px(24.))
+                    .h(px(2.))
                     .bg(rgb(0xef3434)),
             )
             .child(
                 div()
                     .absolute()
                     .left(x - px(1.))
-                    .top(y - px(10.))
-                    .h(px(21.))
-                    .w(px(3.))
+                    .top(y - px(12.))
+                    .w(px(2.))
+                    .h(px(24.))
                     .bg(rgb(0xef3434)),
             )
             .child(
+                div()
+                    .absolute()
+                    .left(x - px(5.))
+                    .top(y - px(5.))
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(0x17243a)),
+            )
+            .child(
                 canvas(
-                    move |bounds, _, _| origin.set(bounds.origin),
-                    |_, _, _, _| {},
+                    move |rect, _, _| bounds.set(rect),
+                    move |_, _, window, _| {
+                        // Capture moves outside the image only for a drag started here.
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase.capture() {
+                                let _ = owner.update(cx, |view, cx| {
+                                    if view.dragging {
+                                        if event.pressed_button == Some(MouseButton::Left)
+                                            && window.is_window_active()
+                                        {
+                                            view.point_at(event.position, window, cx);
+                                        } else {
+                                            view.dragging = false;
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    },
                 )
                 .absolute()
+                .inset_0()
                 .size_full(),
-            )
+            );
+        let board = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(side + px(32.))
+            .flex_shrink_0()
+            .rounded_md()
+            .bg(rgb(0xf3f6fb))
+            .border_1()
+            .border_color(rgb(0xd4dfed))
+            .child(image)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, e: &MouseDownEvent, window, cx| {
-                    view.point_at(e.position, window, cx)
+                    view.dragging = true;
+                    view.point_at(e.position, window, cx);
+                    cx.stop_propagation();
                 }),
             )
-            .on_mouse_move(cx.listener(|view, e: &MouseMoveEvent, window, cx| {
-                if e.pressed_button == Some(MouseButton::Left) {
-                    view.point_at(e.position, window, cx);
-                }
-            }));
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, e: &MouseUpEvent, window, cx| {
+                    if view.dragging {
+                        view.point_at(e.position, window, cx);
+                    }
+                    view.dragging = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.dragging = false),
+            );
         div()
-            .size_full()
-            .bg(rgb(0xf6f8fb))
-            .p_5()
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .text_size(px(21.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("设置鼠标焦点"),
-            )
-            .child(format!(
-                "{} · {}",
+            .child(div().truncate().child(format!(
+                "{} · {} · {w} × {h}",
                 self.scheme.name,
                 find_role(&self.role).map_or(self.role.as_str(), |r| r.label)
-            ))
+            )))
             .child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0x576f93))
-                    .child("单击或拖动红色十字设置点击位置，X/Y 范围为 0 到 1。"),
+                    .text_size(px(13.))
+                    .text_color(rgb(0x536783))
+                    .child("拖动十字定位，保存后应用。"),
             )
-            .child(div().flex().justify_center().child(board))
+            .child(board)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child("X")
-                    .child(Input::new(&self.x)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.x)))
                     .child("Y")
-                    .child(Input::new(&self.y)),
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.y)))
+                    .child(
+                        Button::new("reset-focus")
+                            .label("重置")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.set_point(view.initial, window, cx);
+                            })),
+                    ),
             )
             .children(
                 self.error
@@ -396,7 +504,7 @@ impl Render for HotspotView {
                     .child(
                         Button::new("hotspot-cancel")
                             .label("取消")
-                            .on_click(|_, window, _| window.remove_window()),
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("hotspot-apply")
@@ -427,16 +535,6 @@ impl SchemeEdit {
                     scheme.revision,
                     &paths,
                     clear,
-                )
-                .map(|snapshot| EditResult::Saved(snapshot.key))
-                .map_err(|e| e.to_string());
-            }
-            Self::Size(scheme, pixels) => {
-                return mousepointer::editor::set_size(
-                    &library,
-                    &scheme_key(&scheme)?,
-                    scheme.revision,
-                    pixels,
                 )
                 .map(|snapshot| EditResult::Saved(snapshot.key))
                 .map_err(|e| e.to_string());
@@ -493,7 +591,13 @@ impl LibraryView {
     fn new(window: &mut Window, cx: &mut Context<Self>, system_gate: Arc<Mutex<()>>) -> Self {
         // Explorer may have handed an INF to a second process while we were inactive.
         cx.observe_window_activation(window, |view, window, cx| {
-            if !window.is_window_active() || view.applying {
+            if !window.is_window_active() {
+                view.trial = None;
+                cx.notify();
+                return;
+            }
+            view.refresh_global_size(cx);
+            if view.applying {
                 return;
             }
             let previous = view.schemes.as_ref().ok().cloned();
@@ -579,6 +683,8 @@ impl LibraryView {
             expanded: false,
             naming: None,
             live_size: false,
+            pending_size: None,
+            trial: None,
             switching: cx.new(|cx| desktop_settings::SwitchingView::new(window, cx)),
             thumbnails: BTreeMap::new(),
             live_revision: Default::default(),
@@ -588,6 +694,7 @@ impl LibraryView {
     }
 
     fn reload(&mut self) {
+        self.trial = None;
         self.resources.invalidate();
         self.schemes = configured_library().and_then(|path| read_library(&path));
         self.active = active_cursor_scheme().ok();
@@ -791,6 +898,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         self.naming = None;
+        self.trial = None;
         self.selected = Some(key.clone());
         self.thumbnails.clear();
         self.preview = None;
@@ -945,6 +1053,7 @@ impl LibraryView {
         self.applying = true;
         self.status = Some("正在更新 Windows 指针方案…".into());
         self.live_revision.fetch_add(1, Ordering::SeqCst);
+        let requested_size = self.pending_size;
         let system_gate = self.system_gate.clone();
         let work = cx.background_spawn(async move {
             let _guard = system_gate.lock().map_err(|error| error.to_string())?;
@@ -954,7 +1063,12 @@ impl LibraryView {
                     .to_str()
                     .ok_or_else(|| "无效方案标识".to_owned())?;
                 let library = configured_library().map_err(|error| error.to_string())?;
-                apply_library_scheme(&library, key, true)?;
+                mousepointer::windows::apply_library_scheme_with_size(
+                    &library,
+                    key,
+                    true,
+                    requested_size,
+                )?;
                 return Ok("已应用鼠标指针方案");
             }
             let paths =
@@ -964,7 +1078,10 @@ impl LibraryView {
                 SystemEdit::Apply(_) => unreachable!(),
                 SystemEdit::Restore => {
                     service
-                        .restore_cursor_backup(RestoreOptions::default())
+                        .restore_cursor_backup(RestoreOptions {
+                            preserve_global_size: true,
+                            ..Default::default()
+                        })
                         .map_err(|error| error.to_string())?;
                     Ok("已恢复鼠标指针备份")
                 }
@@ -981,13 +1098,79 @@ impl LibraryView {
             let _ = view.update(cx, |view, cx| {
                 view.applying = false;
                 view.status = Some(match result {
-                    Ok(message) => message.to_owned(),
+                    Ok(message) => {
+                        view.pending_size = None;
+                        message.to_owned()
+                    }
                     Err(error) => format!("更新失败：{error}"),
                 });
                 view.active = active_cursor_scheme().ok();
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    fn refresh_global_size(&mut self, cx: &mut Context<Self>) {
+        if let Ok(active) = active_cursor_scheme() {
+            if self.active.as_ref() != Some(&active) {
+                if !self.live_size
+                    && self.active.as_ref().and_then(|a| a.base_size) != active.base_size
+                {
+                    self.pending_size = None;
+                }
+                self.active = Some(active);
+                cx.notify();
+            }
+        }
+    }
+
+    fn global_size(&self) -> u32 {
+        self.pending_size
+            .or_else(|| self.active.as_ref().and_then(|s| s.base_size))
+            .unwrap_or(32)
+    }
+
+    fn adjust_size(&mut self, pixels: u32, cx: &mut Context<Self>) {
+        if self.applying {
+            return;
+        }
+        self.pending_size = Some(pixels);
+        if !self.live_size {
+            self.status = Some("全局大小待应用，切换预览方案不会改变大小".into());
+            cx.notify();
+            return;
+        }
+        self.apply_live_size(pixels, cx);
+    }
+
+    fn trial_hover(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !inside {
+            if self.trial.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.trial.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(path) = self
+            .roles
+            .selected
+            .as_ref()
+            .and_then(|r| self.preview_assets.get(r))
+        else {
+            return;
+        };
+        let base = if self.live_size {
+            self.global_size()
+        } else {
+            self.active.as_ref().and_then(|s| s.base_size).unwrap_or(32)
+        };
+        match trial_cursor::TrialCursor::enter(window, path, self.global_size(), base) {
+            Ok(trial) => self.trial = Some(trial),
+            Err(error) => self.status = Some(format!("无法试用指针：{error}")),
+        }
         cx.notify();
     }
 
@@ -1011,8 +1194,12 @@ impl LibraryView {
             let result = work.await;
             let _ = view.update(cx, |view, cx| {
                 if view.live_revision.load(Ordering::SeqCst) != id {
+                    if !view.live_size && view.pending_size.is_none() {
+                        view.refresh_global_size(cx);
+                    }
                     return;
                 }
+                view.pending_size = None;
                 view.active = active_cursor_scheme().ok();
                 view.status = Some(match result {
                     Ok(true) => format!("Windows 鼠标大小已同步：{pixels}px"),
@@ -1026,7 +1213,10 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn open_hotspot(&mut self, role: &'static str, cx: &mut Context<Self>) {
+    fn open_hotspot(&mut self, role: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.applying || window.has_active_dialog(cx) {
+            return;
+        }
         let Some(scheme) = self.current().filter(|scheme| !scheme.resource_only) else {
             self.status = Some("请先选择一个可编辑的鼠标方案".into());
             cx.notify();
@@ -1037,14 +1227,11 @@ impl LibraryView {
             cx.notify();
             return;
         };
-        let Ok(image) = render_preview(&path) else {
+        let Ok((image, native)) = mousepointer::preview::hotspot_preview(&path) else {
             self.status = Some("无法读取指针图像".into());
             cx.notify();
             return;
         };
-        let native = mousepointer::cursor_codec::path_hotspot_ratio(&path)
-            .ok()
-            .flatten();
         let ratio = self
             .hotspots
             .get(role)
@@ -1053,13 +1240,15 @@ impl LibraryView {
             .unwrap_or_else(|| default_hotspot_ratio(role));
         let parent = cx.entity().downgrade();
         let role = role.to_owned();
-        cx.open_window(
-            window_options("设置鼠标焦点", true),
-            move |window, cx| {
-                cx.new(|cx| HotspotView::new(window, cx, parent, scheme, role, ratio, image))
-            },
-        )
-        .detach_and_log_err(cx);
+        let editor = cx.new(|cx| HotspotView::new(window, cx, parent, scheme, role, ratio, image));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("设置鼠标焦点")
+                .centered()
+                .width(px(492.))
+                .overlay_closable(false)
+                .child(editor.clone())
+        });
     }
 }
 
@@ -1113,26 +1302,97 @@ fn render_preview(path: &Path) -> CursorImage {
     Ok(Arc::new(RenderImage::new(frames)))
 }
 
-fn preview_content(preview: &CursorImage) -> Div {
-    match preview {
-        Ok(image) => div()
-            .flex()
-            .justify_center()
-            .child(img(image.clone()).size(px(128.0))),
-        Err(error) => div().child(format!("预览失败：{error}")),
-    }
+struct PreviewView {
+    image: CursorImage,
+    path: String,
+    focus: FocusHandle,
+    copied: bool,
 }
 
-struct PreviewView(CursorImage);
-
 impl Render for PreviewView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = Path::new(&self.path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let content = match &self.image {
+            Ok(image) => div().child(
+                img(image.clone())
+                    .id("file-cursor")
+                    .object_fit(ObjectFit::Contain)
+                    .size(px(128.)),
+            ),
+            Err(error) => div()
+                .text_color(rgb(0xa03135))
+                .child(format!("无法预览：{error}")),
+        };
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => window.remove_window(),
+                    "c" if event.keystroke.modifiers.control && !view.path.is_empty() => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(view.path.clone()));
+                        view.copied = true;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .child(preview_content(&self.0))
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .font_family("Microsoft YaHei UI")
+            .text_color(rgb(0x18263b))
+            .bg(rgb(0xf5f7fb))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .bg(rgb(0xffffff))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(0xe0e6ef))
+                    .child(content),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_sm()
+                    .text_color(rgb(0x506585))
+                    .child(
+                        self.image
+                            .as_ref()
+                            .map(|img| {
+                                if img.frame_count() > 1 {
+                                    format!("ANI  ·  {} 帧", img.frame_count())
+                                } else {
+                                    "静态指针".to_owned()
+                                }
+                            })
+                            .unwrap_or_default(),
+                    )
+                    .child(if self.copied {
+                        "路径已复制    Esc 关闭"
+                    } else {
+                        "Ctrl+C 复制路径    Esc 关闭"
+                    }),
+            )
     }
 }
 
@@ -1141,7 +1401,7 @@ fn main() {
     let action = args.next();
     if action.as_deref() == Some(OsStr::new("--get")) {
         if args.next().is_some() {
-            eprintln!("用法：MousePointer_Rust_Portable.exe --get");
+            eprintln!("用法：MousePointer.exe --get");
             std::process::exit(2);
         }
         let paths = match CursorStoragePaths::default_from_env() {
@@ -1163,12 +1423,12 @@ fn main() {
         let raw = match args.next().and_then(|value| value.into_string().ok()) {
             Some(raw) => raw,
             None => {
-                eprintln!("用法：MousePointer_Rust_Portable.exe --set <1-256>");
+                eprintln!("用法：MousePointer.exe --set <1-256>");
                 std::process::exit(2);
             }
         };
         if args.next().is_some() {
-            eprintln!("用法：MousePointer_Rust_Portable.exe --set <1-256>");
+            eprintln!("用法：MousePointer.exe --set <1-256>");
             std::process::exit(2);
         }
         let requested = match raw.parse::<u32>() {
@@ -1222,14 +1482,26 @@ fn main() {
         return;
     }
     if action.as_deref() == Some(OsStr::new("--preview-cursor")) {
-        let preview = args
-            .next()
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少指针路径"))
-            .and_then(|path| render_preview(&path));
+        let path = args.next().map(PathBuf::from).unwrap_or_default();
+        let image = render_preview(&path);
         gpui_kit::application().run(move |cx| {
-            cx.open_window(window_options("鼠标指针预览", true), |_, cx| {
-                cx.new(|_| PreviewView(preview))
+            let mut options = window_options("鼠标指针预览", true);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(640.), px(480.)),
+                cx,
+            )));
+            options.window_min_size = Some(size(px(420.), px(310.)));
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.open_window(options, move |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                cx.new(|_| PreviewView {
+                    image,
+                    path: path.to_string_lossy().into_owned(),
+                    focus,
+                    copied: false,
+                })
             })
             .detach_and_log_err(cx);
         });
@@ -1270,6 +1542,8 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // ANI playback is content. GPUI otherwise freezes it with Windows UI effects.
+            cx.set_reduce_motion(false);
             gpui_kit::component::Theme::update(cx, |theme| {
                 theme.colors.primary = rgb(0x508cff).into();
                 theme.colors.button_primary = rgb(0x508cff).into();
@@ -1291,33 +1565,42 @@ fn main() {
             let can_hide = tray.is_some();
             let system_gate = Arc::new(Mutex::new(()));
             let view_gate = system_gate.clone();
-            let window = gpui_kit::open_window(
-                window_options(MANAGER_WINDOW, !background || !can_hide),
-                cx,
-                move |window, cx| {
-                    if can_hide {
-                        window.on_window_should_close(cx, |window, _| {
-                            !tray::set_visible(window, false)
-                        });
+            let mut options = window_options(MANAGER_WINDOW, !background || !can_hide);
+            if let Some(display) = cx.primary_display() {
+                let screen = display.bounds().size;
+                let initial = size(
+                    (screen.width * 0.92).min(px(1180.)),
+                    (screen.height * 0.88).min(px(780.)),
+                );
+                options.window_bounds =
+                    Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx)));
+                options.window_min_size = Some(size(
+                    initial.width.min(px(960.)),
+                    initial.height.min(px(620.)),
+                ));
+            }
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
+                if can_hide {
+                    window
+                        .on_window_should_close(cx, |window, _| !tray::set_visible(window, false));
+                }
+                cx.new(|cx| {
+                    let mut view = LibraryView::new(window, cx, view_gate);
+                    if let Some(key) = imported_key {
+                        view.select(key.into(), cx);
+                    } else if let Some(scheme) = view
+                        .schemes
+                        .iter()
+                        .flatten()
+                        .find(|s| !s.resource_only)
+                        .or_else(|| view.schemes.iter().flatten().next())
+                    {
+                        view.select(scheme.key.clone(), cx);
                     }
-                    cx.new(|cx| {
-                        let mut view = LibraryView::new(window, cx, view_gate);
-                        if let Some(key) = imported_key {
-                            view.select(key.into(), cx);
-                        } else if let Some(scheme) = view
-                            .schemes
-                            .iter()
-                            .flatten()
-                            .find(|s| !s.resource_only)
-                            .or_else(|| view.schemes.iter().flatten().next())
-                        {
-                            view.select(scheme.key.clone(), cx);
-                        }
-                        view.status = import_status.or(view.status);
-                        view
-                    })
-                },
-            );
+                    view.status = import_status.or(view.status);
+                    view
+                })
+            });
             cx.spawn(async move |cx| {
                 if let Ok((window, view)) = window.await {
                     cx.update(|cx| {
@@ -1369,5 +1652,23 @@ fn window_options(title: &'static str, show: bool) -> WindowOptions {
         show,
         focus: show,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod hotspot_tests {
+    use super::hotspot_axis;
+    #[test]
+    fn hotspot_clamps_drag_and_round_trips_pixel_centers() {
+        for count in [1, 2, 16, 32, 48, 64, 128, 255, 256] {
+            assert_eq!(hotspot_axis(-1., count), 0.);
+            assert_eq!(hotspot_axis(2., count), if count == 1 { 0. } else { 1. });
+            for pixel in 0..count {
+                let fraction = (pixel as f32 + 0.5) / count as f32;
+                let ratio = hotspot_axis(fraction, count);
+                let saved = format!("{ratio:.6}").parse::<f64>().unwrap();
+                assert_eq!((saved * f64::from(count - 1)).round() as u32, pixel);
+            }
+        }
     }
 }
