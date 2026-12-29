@@ -11,7 +11,6 @@ const pageSections = [
 ].filter(Boolean);
 const wechatButton = document.getElementById("wechatButton");
 const wechatPanel = document.getElementById("wechatPanel");
-const referencesSection = document.getElementById("references");
 
 let activeIndex = 0;
 let timerId = null;
@@ -29,7 +28,7 @@ const translations = {
     reservedSlot: "预留按钮位",
     iconLabel: "软件图标",
     iconTitle: "鼠标指针配置管理器",
-    iconText: "让新手小白也能用，让鼠标指针制作者能方便编辑和生成。",
+    iconText: "MousePointer 3.0 让你在 Windows 上预览动态指针、调整点击位置，按时间或输入状态切换方案。",
     downloadNow: "立即下载",
     resourceLibrary: "在线资源库",
     githubRepo: "GitHub 项目仓库",
@@ -42,12 +41,12 @@ const translations = {
     point3: "支持新建、重命名、导入、应用与安装包生成",
     statusText: "实时预览 · 方案管理 · 资源导入",
     caption1: "方案编辑与预览联动",
-    caption2: "资源库与导入流程",
+    caption2: "ANI 动画预览窗口",
     caption3: "设置、下载与系统集成",
     workflowEyebrow: "快速上手",
     workflowTitle: "从下载到应用，只需要四步。",
     step1Title: "下载安装",
-    step1Text: "从 GitHub Releases 下载安装器，Windows 会登记应用并接收后续更新提示。",
+    step1Text: "下载 Windows x64 安装版，或直接运行便携版。",
     step2Title: "拖入资源",
     step2Text: "把指针文件、资源包或文件夹直接拖进应用，程序自动解析。",
     step3Title: "预览与调整",
@@ -68,18 +67,6 @@ const translations = {
     f5Text: "可导出方案预览图，动态指针保存为 GIF，便于分享和留档。",
     f6Title: "按需切换",
     f6Text: "支持时间切换方案、日期切换方案、定时切换方案、大小写切换方案。",
-    refEyebrow: "参考",
-    refTitle: "实现与灵感来源。",
-    r1: "GitHub 项目仓库",
-    r2: "InputTip 中英文切换思路",
-    r3: "InputTip 扩展鼠标指针资源",
-    r4: "PyQt-Fluent-Widgets 界面风格参考",
-    r5: "像素指针指南文章",
-    refActionProject: "查看项目",
-    refActionReference: "查看参考",
-    refActionResource: "查看资源",
-    refActionFramework: "查看框架",
-    refActionArticle: "查看文章"
   },
   en: {
     brand: "Mouse Pointer Manager",
@@ -91,7 +78,7 @@ const translations = {
     reservedSlot: "Reserved Slot",
     iconLabel: "App Icon",
     iconTitle: "Mouse Pointer Manager",
-    iconText: "Built for beginners while still making editing and packaging easy for cursor creators.",
+    iconText: "MousePointer 3.0 for Windows lets you preview animated cursors, edit hotspots and switch schemes automatically.",
     downloadNow: "Download Now",
     resourceLibrary: "Resource Library",
     githubRepo: "GitHub Repository",
@@ -104,12 +91,12 @@ const translations = {
     point3: "Supports creating, renaming, importing, applying, and packaging schemes",
     statusText: "Live Preview · Scheme Management · Resource Import",
     caption1: "Scheme editing and preview linkage",
-    caption2: "Resource library and import flow",
+    caption2: "Animated cursor preview",
     caption3: "Settings, downloads, and system integration",
     workflowEyebrow: "Quick Start",
     workflowTitle: "From download to apply, it takes only four steps.",
     step1Title: "Download",
-    step1Text: "Download the installer from GitHub Releases so Windows can register the app and receive update notices.",
+    step1Text: "Choose the Windows x64 installer or run the portable edition directly.",
     step2Title: "Import Resources",
     step2Text: "Drag cursor files, packages, or folders into the app and let it parse them automatically.",
     step3Title: "Preview and Adjust",
@@ -130,18 +117,6 @@ const translations = {
     f5Text: "Export preview images, and keep animation frames in GIF format when needed.",
     f6Title: "Switch on Demand",
     f6Text: "Supports time-based, date-based, scheduled, and Caps Lock scheme switching.",
-    refEyebrow: "References",
-    refTitle: "Implementation and inspiration sources.",
-    r1: "GitHub Project Repository",
-    r2: "InputTip Chinese/English switching idea",
-    r3: "InputTip extended cursor resources",
-    r4: "PyQt-Fluent-Widgets UI reference",
-    r5: "Pixel cursor guide article",
-    refActionProject: "Open Project",
-    refActionReference: "View Reference",
-    refActionResource: "View Resource",
-    refActionFramework: "View Framework",
-    refActionArticle: "Read Article"
   }
 };
 

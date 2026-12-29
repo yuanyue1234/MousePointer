@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>鼠标指针配置管理器</title>
-  <meta name="description" content="鼠标指针配置管理器官网，支持方案导入、实时预览、应用与安装包生成。">
+  <meta name="description" content="MousePointer 3.0 是 Windows 鼠标指针管理器，支持在线查找资源、预览 ANI 动画、编辑热点和自动切换方案。">
   <link rel="icon" type="image/png" href="./images/app-icon.png">
   <link rel="shortcut icon" href="./images/app-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -47,10 +47,10 @@
               <div class="icon-copy">
                 <p class="icon-label" data-i18n="iconLabel">软件图标</p>
                 <h2 data-i18n="iconTitle">鼠标指针配置管理器</h2>
-                <p data-i18n="iconText">让新手小白也能用，让鼠标指针制作者能方便编辑和生成。</p>
+                <p data-i18n="iconText">MousePointer 3.0 让你在 Windows 上预览动态指针、调整点击位置，按时间或输入状态切换方案。</p>
                 <div class="hero-actions">
                   <a class="primary-btn" href="https://github.com/yuanyue1234/MousePointer/releases/latest" data-i18n="downloadNow">立即下载</a>
-                  <a class="secondary-btn" href="https://yuanyue1234.github.io/MousePointer/resources/" target="_blank" rel="noreferrer" data-i18n="resourceLibrary">在线资源库</a>
+                  <a class="secondary-btn" href="https://asunny.top/MousePointer/resources/" target="_blank" rel="noreferrer" data-i18n="resourceLibrary">在线资源库</a>
                   <a class="secondary-btn" href="https://github.com/yuanyue1234/MousePointer" target="_blank" rel="noreferrer" data-i18n="githubRepo">GitHub 项目仓库</a>
                 </div>
               </div>
@@ -60,15 +60,15 @@
               <div class="carousel" id="gallery">
                 <div class="carousel-track">
                   <figure class="slide active">
-                    <img src="./screenshots/screenshot-1.png" alt="鼠标方案管理页面">
+                    <img src="./screenshots/v3-scheme.png" alt="鼠标方案管理页面">
                     <figcaption data-i18n="caption1">方案编辑与预览联动</figcaption>
                   </figure>
                   <figure class="slide">
-                    <img src="./screenshots/screenshot-2.png" alt="资源库页面">
-                    <figcaption data-i18n="caption2">资源库与导入流程</figcaption>
+                    <img src="./screenshots/v3-preview.png" alt="ANI 动画预览窗口">
+                    <figcaption data-i18n="caption2">ANI 动画预览窗口</figcaption>
                   </figure>
                   <figure class="slide">
-                    <img src="./screenshots/screenshot-3.png" alt="设置页面">
+                    <img src="./screenshots/v3-settings.png" alt="设置页面">
                     <figcaption data-i18n="caption3">设置、下载与系统集成</figcaption>
                   </figure>
                 </div>
@@ -134,13 +134,13 @@
           <article class="step-card">
             <span class="step-index">01</span>
             <h3 data-i18n="step1Title">下载安装</h3>
-            <p data-i18n="step1Text">从 GitHub Releases 下载安装器，Windows 会登记应用并接收后续更新提示。</p>
+            <p data-i18n="step1Text">下载 Windows x64 安装版，或直接运行便携版。</p>
           </article>
           <article class="step-card">
             <span class="step-index">02</span>
             <h3 data-i18n="step2Title">拖入资源</h3>
             <p data-i18n="step2Text">把指针文件、资源包或文件夹直接拖进应用，程序自动解析。</p>
-            <p><a href="https://yuanyue1234.github.io/MousePointer/resources/" target="_blank" rel="noreferrer" data-i18n="resourceLibrary">在线资源库</a></p>
+            <p><a href="https://asunny.top/MousePointer/resources/" target="_blank" rel="noreferrer" data-i18n="resourceLibrary">在线资源库</a></p>
           </article>
           <article class="step-card">
             <span class="step-index">03</span>
@@ -152,31 +152,6 @@
             <h3 data-i18n="step4Title">应用或打包</h3>
             <p data-i18n="step4Text">一键写入系统鼠标方案，或直接生成安装程序交付使用。</p>
           </article>
-        </div>
-      </section>
-
-      <section class="section references-section" id="references">
-        <div class="section-heading">
-          <p class="eyebrow" data-i18n="refEyebrow">参考</p>
-          <h2 data-i18n="refTitle">实现与灵感来源。</h2>
-        </div>
-        <div class="reference-list">
-          <a class="reference-item" href="https://inputtip.abgox.com/zh-CN/" target="_blank" rel="noreferrer">
-            <span data-i18n="r2">InputTip 中英文切换思路</span>
-            <strong data-i18n="refActionReference">查看参考</strong>
-          </a>
-          <a class="reference-item" href="https://inputtip.abgox.com/zh-CN/download/extra" target="_blank" rel="noreferrer">
-            <span data-i18n="r3">InputTip 扩展鼠标指针资源</span>
-            <strong data-i18n="refActionResource">查看资源</strong>
-          </a>
-          <a class="reference-item" href="https://github.com/zhiyiYo/PyQt-Fluent-Widgets" target="_blank" rel="noreferrer">
-            <span data-i18n="r4">PyQt-Fluent-Widgets 界面风格参考</span>
-            <strong data-i18n="refActionFramework">查看框架</strong>
-          </a>
-          <a class="reference-item" href="https://mp.weixin.qq.com/s/DyO-dBMKf7RrMetCqji4jg" target="_blank" rel="noreferrer">
-            <span data-i18n="r5">像素指针指南文章</span>
-            <strong data-i18n="refActionArticle">查看文章</strong>
-          </a>
         </div>
       </section>
     </main>

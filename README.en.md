@@ -1,8 +1,10 @@
 # MousePointer 3.0.0
 
-[简体中文](README.md) · [Releases](https://github.com/yuanyue1234/MousePointer/releases) · [Cursor library](https://yuanyue1234.github.io/MousePointer/resources/)
+[Online cursor library](https://asunny.top/MousePointer/resources/) · [Download for Windows x64](https://github.com/yuanyue1234/MousePointer/releases/latest) · [简体中文](README.md)
 
-A Windows x64 cursor manager built with Rust and GPUI. Import schemes, edit 17 cursor roles, adjust hotspots and schedule automatic switching. The desktop interface is in Chinese.
+MousePointer manages Windows cursor schemes. Search the online library by keyword, creator or source, then drag a downloaded archive or folder into the app. Preview animated cursors before applying them to Windows.
+
+Built with Rust and GPUI, MousePointer lets you customize 17 cursor roles, drag a crosshair to set the click point and switch schemes by time, weekday or input mode. The desktop interface is in Chinese.
 
 ![Scheme editor](docs/screenshots/v3-scheme.png)
 
@@ -23,4 +25,4 @@ cargo test --locked --release --manifest-path rust/Cargo.toml --features desktop
 ./scripts/build_rust_portable.ps1
 ~~~
 
-The portable executable and SHA-256 files appear in release-assets. See the [release workflow](.github/workflows/release.yml) for installer packaging.
+The portable executable and SHA-256 files appear in release-assets.

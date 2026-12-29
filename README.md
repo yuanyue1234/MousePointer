@@ -1,8 +1,10 @@
 # MousePointer 3.0.0
 
-[English](README.en.md) · [下载发布版](https://github.com/yuanyue1234/MousePointer/releases) · [在线资源库](https://yuanyue1234.github.io/MousePointer/resources/) · [验收记录](docs/validation/v3.0.0.md)
+[在线资源库](https://asunny.top/MousePointer/resources/) · [下载 Windows x64 版](https://github.com/yuanyue1234/MousePointer/releases/latest) · [English](README.en.md)
 
-适用于 Windows x64 的鼠标指针方案管理器。用 Rust 和 GPUI 实现，支持导入方案、编辑 17 个鼠标角色、调整点击位置以及定时切换方案。
+MousePointer 是一款 Windows 鼠标指针管理器。你可以从在线资源库按关键词、作者或来源查找指针，下载后把压缩包或文件夹拖入应用，预览动画，再决定是否应用到系统。
+
+新版采用 Rust 和 GPUI 开发。你可以为 17 个鼠标角色分别设置指针，拖动十字调整实际点击位置，也可以按时间、星期或输入状态自动切换整套方案。
 
 ![鼠标方案页](docs/screenshots/v3-scheme.png)
 
@@ -26,6 +28,4 @@ cargo test --locked --release --manifest-path rust/Cargo.toml --features desktop
 ./scripts/build_rust_portable.ps1
 ~~~
 
-构建结果位于 release-assets。带版本号的便携版与更新服务使用的 MousePointer_Rust_Portable.exe 内容一致。安装包构建步骤见 [Windows 工作流](.github/workflows/release.yml)。
-
-[更新记录](CHANGELOG.md)
+构建结果位于 release-assets。带版本号的便携版与更新服务使用的 MousePointer_Rust_Portable.exe 内容一致。
