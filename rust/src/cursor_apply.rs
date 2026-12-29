@@ -1320,8 +1320,8 @@ where
         if !spi_reloaded {
             self.set_system_cursors_from_registry(None)?;
         }
-        // 最后应用尺寸，防止重载方案时覆盖逻辑基准大小
         if let Some((pixels, write_cursor_key)) = size_spec {
+            // SPI 只负责通知系统。随后重新载入带明确尺寸的句柄，避免延迟刷新时恢复为文件原始大小。
             self.apply_cursor_size_live(pixels, write_cursor_key)?;
         } else {
             self.system
@@ -1379,6 +1379,9 @@ where
         }
         self.registry
             .write_accessibility_cursor_size(cursor_size_level(Some(normalized)))?;
+        // SPI_SETCURSORBASESIZE 不会保证当前自定义句柄已经按新尺寸重建。
+        // 先加载全部角色，再调用 SPI 和广播，避免延迟刷新时恢复为文件原始大小。
+        self.set_system_cursors_from_registry(Some(normalized))?;
         self.system.set_cursor_base_size_spi(normalized)?;
         self.system
             .broadcast_setting_change(CURSORS_REG_PATH, DEFAULT_BROADCAST_TIMEOUT_MS);
@@ -1405,6 +1408,7 @@ where
                 let _ = self.registry.delete_accessibility_cursor_size();
             }
         }
+        self.set_system_cursors_from_registry(Some(previous_size))?;
         self.system.set_cursor_base_size_spi(previous_size)?;
         self.system
             .broadcast_setting_change(CURSORS_REG_PATH, DEFAULT_BROADCAST_TIMEOUT_MS);
@@ -3831,6 +3835,7 @@ mod tests {
                     "state:cursor_state_uncertain=true",
                     "reg:write_cursor_base_size=80",
                     "reg:write_accessibility_cursor_size=4",
+                    "sys:set_system_cursors_from_paths",
                     "sys:set_cursor_base_size_spi=80",
                     "state:cursor_state_uncertain=false",
                 ]

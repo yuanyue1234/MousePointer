@@ -1,5 +1,5 @@
-use mousepointer::cursor_codec::{parse_ani, parse_cur_entries, rewrite_cur_hotspot_bytes};
 use mousepointer::cursor_apply::{cursor_size_level, normalize_cursor_size};
+use mousepointer::cursor_codec::{parse_ani, parse_cur_entries, rewrite_cur_hotspot_bytes};
 use proptest::prelude::*;
 
 proptest! {
