@@ -1,5 +1,6 @@
 use crate::{
     cursor_apply::sha256_hex,
+    cursor_codec::{rewrite_ani_hotspot_bytes, rewrite_cur_hotspot_bytes},
     import_workflow::materialize_image,
     importer,
     inf::CURSOR_SCHEME_ORDER,
@@ -78,6 +79,56 @@ pub fn set_size(
         .manifest
         .insert("cursor_size_pixels".into(), json!(pixels));
     commit(library, &snapshot, &snapshot.scheme_dir)
+}
+
+pub fn set_hotspot(
+    library: &Path,
+    key: &str,
+    expected_revision: u64,
+    role: &str,
+    ratio: (f64, f64),
+) -> io::Result<SchemeSnapshot> {
+    if !CURSOR_SCHEME_ORDER.contains(&role)
+        || !ratio.0.is_finite()
+        || !ratio.1.is_finite()
+        || !(0.0..=1.0).contains(&ratio.0)
+        || !(0.0..=1.0).contains(&ratio.1)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "鼠标焦点必须是有效角色，X/Y 必须在 0 到 1 之间",
+        ));
+    }
+    let mut snapshot = load_current(library, key, expected_revision)?;
+    let relative = snapshot
+        .files
+        .get(role)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "该角色没有可编辑的指针文件"))?
+        .clone();
+    let stage = stage_resources(&snapshot)?;
+    let target = stage.path().join(&relative);
+    let bytes = fs::read(&target)?;
+    let extension = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let rewritten = match extension.as_str() {
+        "ani" => rewrite_ani_hotspot_bytes(&bytes, ratio).map_err(io::Error::other)?,
+        "cur" => rewrite_cur_hotspot_bytes(&bytes, ratio).map_err(io::Error::other)?,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "只有 CUR 或 ANI 指针支持设置焦点",
+            ));
+        }
+    };
+    fs::write(target, rewritten)?;
+    snapshot.hotspots.insert(role.to_owned(), ratio);
+    snapshot
+        .manifest
+        .insert("hotspots".into(), json!(snapshot.hotspots));
+    commit(library, &snapshot, stage.path())
 }
 
 pub fn edit_pool(

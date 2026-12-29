@@ -225,7 +225,7 @@ impl LibraryView {
                 ),
             )
             .child(picker);
-        let disabled = self.applying || scheme.is_none();
+        let disabled = self.applying || scheme.as_ref().is_none_or(|s| s.resource_only);
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -414,10 +414,23 @@ impl LibraryView {
                                             )
                                             .child(hint(details[index])),
                                     )
+                                    .child(
+                                        Button::new(("hotspot", index))
+                                            .label("⊕")
+                                            .tooltip("设置鼠标焦点")
+                                            .disabled(
+                                                self.applying
+                                                    || !self.preview_assets.contains_key(role),
+                                            )
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.open_hotspot(role, cx)
+                                            })),
+                                    )
                                     .context_menu(move |menu, _, _| {
                                         let replace = weak.clone();
                                         let clear = weak.clone();
                                         let zip = weak.clone();
+                                        let hotspot = weak.clone();
                                         menu.item(PopupMenuItem::new("替换指针").on_click(
                                             move |_, _, cx| {
                                                 let _ = replace.update(cx, |view, cx| {
@@ -440,6 +453,13 @@ impl LibraryView {
                                                             cx,
                                                         );
                                                     }
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("设置鼠标焦点").on_click(
+                                            move |_, _, cx| {
+                                                let _ = hotspot.update(cx, |view, cx| {
+                                                    view.open_hotspot(role, cx);
                                                 });
                                             },
                                         ))
@@ -657,19 +677,36 @@ impl LibraryView {
                 .label(label)
                 .disabled(
                     self.applying
-                        || scheme.is_none()
+                        || scheme.as_ref().is_none_or(|s| s.resource_only)
                         || !(MIN_CURSOR_SIZE..=MAX_CURSOR_SIZE).contains(&target),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(s) = view.current() {
+                        if view.live_size {
+                            view.apply_live_size(target, cx);
+                        }
                         view.edit(SchemeEdit::Size(s, target), cx)
                     }
                 }))
         };
         let segments = div().flex().flex_1().gap_1().children((0..15).map(|index| {
             div()
+                .id(("size-level", index as usize))
+                .cursor_pointer()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.applying {
+                        return;
+                    }
+                    if let Some(s) = view.current().filter(|s| !s.resource_only) {
+                        let target = (index + 2) * CURSOR_SIZE_STEP;
+                        if view.live_size {
+                            view.apply_live_size(target, cx);
+                        }
+                        view.edit(SchemeEdit::Size(s, target), cx);
+                    }
+                }))
                 .flex_1()
-                .h(px(8.))
+                .h(px(14.))
                 .rounded_full()
                 .bg(rgb(if index < step { 0x508bff } else { 0xdbeafe }))
         }));
@@ -690,8 +727,8 @@ impl LibraryView {
             .child(heading("实时预览"))
             .child("鼠标移入左侧配置行时同步切换")
             .child(div().flex().justify_between().child("鼠标大小").child(hint(format!("{step} / {size}px"))))
-            .child(div().flex().gap_2().items_center().child(resize("minus","−",size.saturating_sub(CURSOR_SIZE_STEP)))
-                .child(segments).child(resize("plus","+",size.saturating_add(CURSOR_SIZE_STEP))))
+            .child(div().flex().gap_2().items_center().child(resize("minus","−",if step > 1 { step * CURSOR_SIZE_STEP } else { 0 }))
+                .child(segments).child(resize("plus","+",(step + 2) * CURSOR_SIZE_STEP)))
             .child(div().flex().items_center().gap_3().child("实时更新鼠标大小")
                 .child(Switch::new("live-size").checked(self.live_size).label(if self.live_size {"On"}else{"Off"})
                     .on_change(cx.listener(|view,on:&bool,_,cx|{view.live_size=*on;cx.notify();}))))
@@ -699,6 +736,7 @@ impl LibraryView {
             .child(div().flex_1().min_h_0().bg(rgb(0xf7faff)).rounded_lg().border_1().border_color(rgb(0xdbe9ff))
                 .flex().items_center().justify_center().overflow_hidden().child(preview))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(find_role(role).map_or("鼠标指针",|r|r.label)))
+            .child(hint("点击角色行的 ⊕ 设置鼠标焦点"))
             .child(hint(path).overflow_hidden().max_h(px(54.)))
             .child(div().grid().grid_cols(2).gap_2()
                 .child(tool("system-settings","\u{e713}","鼠标大小设置").on_click(|_,_,cx|cx.open_url("ms-settings:easeofaccess-mousepointer")))

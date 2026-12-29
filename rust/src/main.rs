@@ -9,7 +9,7 @@ mod tray;
 use gpui_kit::{
     component::{
         Disableable,
-        button::Button,
+        button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputState},
     },
@@ -128,6 +128,7 @@ struct LibraryView {
     pending_preview: Option<Task<()>>,
     roles: RoleSelection,
     preview_assets: BTreeMap<String, PathBuf>,
+    hotspots: BTreeMap<String, (f64, f64)>,
     thumbnails: BTreeMap<String, Arc<RenderImage>>,
     pool_images: BTreeMap<PathBuf, Arc<RenderImage>>,
     resource_pool: Vec<PathBuf>,
@@ -138,6 +139,7 @@ struct LibraryView {
     deleted: Option<DeletedScheme>,
     cancel_import: Option<Arc<AtomicBool>>,
     starts_at_login: bool,
+    live_revision: Arc<std::sync::atomic::AtomicU64>,
     system_gate: Arc<Mutex<()>>,
     settings: Entity<desktop_settings::SettingsView>,
 }
@@ -179,7 +181,231 @@ enum SystemEdit {
     Apply(SchemeSummary),
     Restore,
     Reset,
-    Resize(u32),
+}
+
+struct HotspotView {
+    image: Arc<RenderImage>,
+    origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
+    parent: WeakEntity<LibraryView>,
+    scheme: SchemeSummary,
+    role: String,
+    x: Entity<InputState>,
+    y: Entity<InputState>,
+    error: Option<String>,
+}
+
+impl HotspotView {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        parent: WeakEntity<LibraryView>,
+        scheme: SchemeSummary,
+        role: String,
+        ratio: (f64, f64),
+        image: Arc<RenderImage>,
+    ) -> Self {
+        Self {
+            image,
+            origin: Default::default(),
+            parent,
+            scheme,
+            role,
+            x: cx.new(|cx| InputState::new(window, cx).default_value(format!("{:.3}", ratio.0))),
+            y: cx.new(|cx| InputState::new(window, cx).default_value(format!("{:.3}", ratio.1))),
+            error: None,
+        }
+    }
+
+    fn point_at(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let offset = pos - self.origin.get();
+        for (field, v) in [(&self.x, offset.x), (&self.y, offset.y)] {
+            let ratio = (v / px(239.)).clamp(0., 1.);
+            field.update(cx, |input, cx| {
+                input.set_value(format!("{ratio:.5}"), window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parse = |field: &Entity<InputState>, cx: &App| {
+            field.read(cx).value().trim().parse::<f64>().ok()
+        };
+        let Some(x) = parse(&self.x, cx) else {
+            self.error = Some("X 必须是 0 到 1 之间的小数".into());
+            cx.notify();
+            return;
+        };
+        let Some(y) = parse(&self.y, cx) else {
+            self.error = Some("Y 必须是 0 到 1 之间的小数".into());
+            cx.notify();
+            return;
+        };
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
+        {
+            self.error = Some("X/Y 必须在 0 到 1 之间".into());
+            cx.notify();
+            return;
+        }
+        let parent = self.parent.clone();
+        let scheme = self.scheme.clone();
+        let role = self.role.clone();
+        let work_role = role.clone();
+        let work = cx.background_spawn(async move {
+            let library = configured_library().map_err(|error| error.to_string())?;
+            mousepointer::editor::set_hotspot(
+                &library,
+                &scheme.key.to_string_lossy(),
+                scheme.revision,
+                &work_role,
+                (x, y),
+            )
+            .map_err(|error| error.to_string())
+        });
+        window.remove_window();
+        cx.spawn(async move |_, cx| {
+            let result = work.await;
+            let _ = parent.update(cx, |view, cx| {
+                match result {
+                    Ok(snapshot) => {
+                        let key = snapshot.key.clone();
+                        view.reload();
+                        view.select_with_role(key.into(), Some(role.clone()), cx);
+                        view.status = Some(format!("已保存{}焦点：X {:.3} / Y {:.3}", role, x, y));
+                    }
+                    Err(error) => view.status = Some(format!("设置鼠标焦点失败：{error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for HotspotView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let coord = |field: &Entity<InputState>| {
+            px(239.
+                * field
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .parse::<f32>()
+                    .unwrap_or(0.)
+                    .clamp(0., 1.))
+        };
+        let (x, y) = (coord(&self.x), coord(&self.y));
+        let origin = self.origin.clone();
+        let board = div()
+            .relative()
+            .size(px(240.))
+            .flex_shrink_0()
+            .bg(rgb(0xffffff))
+            .child(img(self.image.clone()).size_full())
+            .child(
+                div()
+                    .absolute()
+                    .left(x - px(10.))
+                    .top(y - px(1.))
+                    .w(px(21.))
+                    .h(px(3.))
+                    .bg(rgb(0xef3434)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(x - px(1.))
+                    .top(y - px(10.))
+                    .h(px(21.))
+                    .w(px(3.))
+                    .bg(rgb(0xef3434)),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| origin.set(bounds.origin),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, e: &MouseDownEvent, window, cx| {
+                    view.point_at(e.position, window, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|view, e: &MouseMoveEvent, window, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    view.point_at(e.position, window, cx);
+                }
+            }));
+        div()
+            .size_full()
+            .bg(rgb(0xf6f8fb))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(21.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("设置鼠标焦点"),
+            )
+            .child(format!(
+                "{} · {}",
+                self.scheme.name,
+                find_role(&self.role).map_or(self.role.as_str(), |r| r.label)
+            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(0x576f93))
+                    .child("单击或拖动红色十字设置点击位置，X/Y 范围为 0 到 1。"),
+            )
+            .child(div().flex().justify_center().child(board))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("X")
+                    .child(Input::new(&self.x)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("Y")
+                    .child(Input::new(&self.y)),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().text_color(rgb(0xb73631)).child(error)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("hotspot-cancel")
+                            .label("取消")
+                            .on_click(|_, window, _| window.remove_window()),
+                    )
+                    .child(
+                        Button::new("hotspot-apply")
+                            .primary()
+                            .label("保存")
+                            .on_click(cx.listener(|view, _, window, cx| view.apply(window, cx))),
+                    ),
+            )
+    }
 }
 
 impl SchemeEdit {
@@ -338,6 +564,7 @@ impl LibraryView {
             pending_preview: None,
             roles: RoleSelection::default(),
             preview_assets: BTreeMap::new(),
+            hotspots: BTreeMap::new(),
             pool_images: BTreeMap::new(),
             resource_pool: Vec::new(),
             status: uncertain.then(|| "Windows 指针状态待确认，可以恢复备份。".to_owned()),
@@ -354,6 +581,7 @@ impl LibraryView {
             live_size: false,
             switching: cx.new(|cx| desktop_settings::SwitchingView::new(window, cx)),
             thumbnails: BTreeMap::new(),
+            live_revision: Default::default(),
             system_gate,
             settings: cx.new(|cx| desktop_settings::SettingsView::new(window, cx)),
         }
@@ -368,6 +596,7 @@ impl LibraryView {
         self.pending_preview = None;
         self.roles = RoleSelection::default();
         self.preview_assets.clear();
+        self.hotspots.clear();
         self.thumbnails.clear();
         self.resource_pool.clear();
         self.pool_images.clear();
@@ -516,10 +745,6 @@ impl LibraryView {
             return;
         }
         self.applying = true;
-        let live = match &edit {
-            SchemeEdit::Size(_, size) if self.live_size => Some(*size),
-            _ => None,
-        };
         let work = cx.background_spawn(async move { edit.run() });
         self.pending_apply = Some(cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -534,9 +759,6 @@ impl LibraryView {
                         view.reload();
                         view.select_with_role(key.into(), role, cx);
                         view.naming = None;
-                        if let Some(size) = live {
-                            view.change_system_scheme(SystemEdit::Resize(size), cx);
-                        }
                         "已保存方案".into()
                     }
                     Ok(EditResult::Deleted(deleted)) => {
@@ -616,6 +838,7 @@ impl LibraryView {
                                 (role.clone(), snapshot.scheme_dir.join(relative))
                             })
                             .collect();
+                        view.hotspots = snapshot.hotspots.clone();
                         view.resource_pool = snapshot
                             .extras
                             .iter()
@@ -721,6 +944,7 @@ impl LibraryView {
         }
         self.applying = true;
         self.status = Some("正在更新 Windows 指针方案…".into());
+        self.live_revision.fetch_add(1, Ordering::SeqCst);
         let system_gate = self.system_gate.clone();
         let work = cx.background_spawn(async move {
             let _guard = system_gate.lock().map_err(|error| error.to_string())?;
@@ -750,28 +974,10 @@ impl LibraryView {
                         .map_err(|error| error.to_string())?;
                     Ok("已重置为 Windows 默认指针")
                 }
-                SystemEdit::Resize(pixels) => {
-                    let token = service
-                        .cursor_scheme_token()
-                        .map_err(|error| error.to_string())?;
-                    let updated = service
-                        .set_system_cursor_size(
-                            pixels,
-                            SetSizeOptions {
-                                expected_token: Some(&token),
-                                ..Default::default()
-                            },
-                        )
-                        .map_err(|error| error.to_string())?;
-                    if !updated {
-                        return Err("当前指针方案已改变，请重新调整大小".to_owned());
-                    }
-                    Ok("已调整指针大小")
-                }
             }
         });
         self.pending_apply = Some(cx.spawn(async move |view, cx| {
-            let result = work.await;
+            let result: Result<&str, String> = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.applying = false;
                 view.status = Some(match result {
@@ -783,6 +989,87 @@ impl LibraryView {
             });
         }));
         cx.notify();
+    }
+
+    fn apply_live_size(&mut self, pixels: u32, cx: &mut Context<Self>) {
+        let gate = self.system_gate.clone();
+        let revision = self.live_revision.clone();
+        let id = revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.status = Some(format!("正在同步 Windows 鼠标大小：{pixels}px"));
+        let work = cx.background_spawn(async move {
+            let _guard = gate.lock().map_err(|error| error.to_string())?;
+            if revision.load(Ordering::SeqCst) != id {
+                return Ok(false);
+            }
+            let paths =
+                CursorStoragePaths::default_from_env().map_err(|error| error.to_string())?;
+            CursorApplyService::new_win32(paths)
+                .set_system_cursor_size(pixels, SetSizeOptions::default())
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.live_revision.load(Ordering::SeqCst) != id {
+                    return;
+                }
+                view.active = active_cursor_scheme().ok();
+                view.status = Some(match result {
+                    Ok(true) => format!("Windows 鼠标大小已同步：{pixels}px"),
+                    Ok(false) => "鼠标大小同步已取消".to_owned(),
+                    Err(error) => format!("鼠标大小同步失败：{error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_hotspot(&mut self, role: &'static str, cx: &mut Context<Self>) {
+        let Some(scheme) = self.current().filter(|scheme| !scheme.resource_only) else {
+            self.status = Some("请先选择一个可编辑的鼠标方案".into());
+            cx.notify();
+            return;
+        };
+        let Some(path) = self.preview_assets.get(role).cloned() else {
+            self.status = Some("该角色没有可设置焦点的指针文件".into());
+            cx.notify();
+            return;
+        };
+        let Ok(image) = render_preview(&path) else {
+            self.status = Some("无法读取指针图像".into());
+            cx.notify();
+            return;
+        };
+        let native = mousepointer::cursor_codec::path_hotspot_ratio(&path)
+            .ok()
+            .flatten();
+        let ratio = self
+            .hotspots
+            .get(role)
+            .copied()
+            .or(native)
+            .unwrap_or_else(|| default_hotspot_ratio(role));
+        let parent = cx.entity().downgrade();
+        let role = role.to_owned();
+        cx.open_window(
+            window_options("设置鼠标焦点", true),
+            move |window, cx| {
+                cx.new(|cx| HotspotView::new(window, cx, parent, scheme, role, ratio, image))
+            },
+        )
+        .detach_and_log_err(cx);
+    }
+}
+
+fn default_hotspot_ratio(role: &str) -> (f64, f64) {
+    match role {
+        "Arrow" | "Help" | "AppStarting" => (0.02, 0.02),
+        "NWPen" => (0.05, 0.95),
+        "UpArrow" => (0.50, 0.02),
+        "Hand" => (0.25, 0.02),
+        _ => (0.50, 0.50),
     }
 }
 
